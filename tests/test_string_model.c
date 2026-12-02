@@ -13,7 +13,7 @@ static void render(const StringModelParams *sp, double hz, int n, int release_at
     int slot = -1; bool trig = true;
     for (int i = 0; i < n; i++) {
         float l, r;
-        g_buf[i] = hds_string_render(&g_pool, &slot, &trig, sp, (float)hz, 0.0f, i >= release_at, velocity, &l, &r);
+        g_buf[i] = hds_string_render(&g_pool, &slot, &trig, sp, (float)hz, 0.0f, i >= release_at, velocity, 0.0f, &l, &r);
     }
     hds_string_release(&g_pool, &slot);
 }
@@ -85,6 +85,36 @@ int main(void) {
         double touched_ratio = mag_at(9600, 24000, 146.83) / mag_at(9600, 24000, 293.66);
         test_check(touched_ratio < free_ratio * 0.1, "string_model/harmonic_node", "fundamental/2nd ratio %.3f touched vs %.3f free", touched_ratio, free_ratio);
     }
+    // 5a. Mute: Mute 100 cuts a ringing low note's decay to under half a second, and moving the
+    //     mute while notes sound (on and off every 125 ms, as a pedal or wheel might) never makes
+    //     a step bigger than the open note's own waveform does. Magnetic pickups, two of them.
+    {
+        StringModelParams sp; hds_string_default_params(&sp);
+        sp.body = 0; sp.decay = 9; sp.pickup_type = 1; sp.pickup_mix = 50; sp.pickup_pos = 8; sp.pickup2_pos = 22;
+        int slot = -1; bool trig = true;
+        for (int i = 0; i < N_MAX; i++) { float l, r; g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &sp, 55.0f, 0.0f, false, 100, 0.0f, &l, &r); }
+        hds_string_release(&g_pool, &slot);
+        double open_t60 = 60.0 / (20.0 * log10(rms(9600, 2400) / rms(72000, 2400)) / 1.3);
+        sp.mute = 100; slot = -1; trig = true;
+        for (int i = 0; i < N_MAX; i++) { float l, r; g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &sp, 55.0f, 0.0f, false, 100, 0.0f, &l, &r); }
+        hds_string_release(&g_pool, &slot);
+        double muted_t60 = 60.0 / (20.0 * log10(rms(2400, 2400) / rms(9600, 2400)) / 0.15);
+        test_check(muted_t60 < 0.5 && open_t60 > 5.0, "string_model/mute_decay", "T60 open %.2f s, Mute 100 %.3f s", open_t60, muted_t60);
+
+        sp.mute = 0; double steps[2];
+        for (int pass = 0; pass < 2; pass++) {
+            slot = -1; trig = true; double mx = 0; float prev = 0;
+            for (int i = 0; i < 72000; i++) {
+                float l, r, ext = (pass && ((i / 6000) & 1)) ? 1.0f : 0.0f;
+                float y = hds_string_render(&g_pool, &slot, &trig, &sp, 82.41f, 0.0f, false, 100, ext, &l, &r);
+                if (i > 4800 && fabsf(y - prev) > mx) mx = fabsf(y - prev);
+                prev = y;
+            }
+            hds_string_release(&g_pool, &slot);
+            steps[pass] = mx;
+        }
+        test_check(steps[1] <= steps[0] * 1.1, "string_model/mute_no_clicks", "largest step %.4f with the mute moving vs %.4f open", steps[1], steps[0]);
+    }
     // 5. No built-in tremolo: at default settings the amplitude envelope (10 ms RMS, decay trend
     //    removed) never swings more than +-1.5 dB at any rate from 0.2 to 20 Hz, on any of four
     //    notes. (The second polarization's coupling once did +-6-7 dB at a rate that rose with
@@ -116,8 +146,11 @@ int main(void) {
             offsetof(StringModelParams, pluck_pos), offsetof(StringModelParams, pickup_pos), offsetof(StringModelParams, decay), offsetof(StringModelParams, damping),
             offsetof(StringModelParams, decay_keytrack), offsetof(StringModelParams, release), offsetof(StringModelParams, stiffness), offsetof(StringModelParams, nonlinear),
             offsetof(StringModelParams, harmonic_node), offsetof(StringModelParams, harmonic_amt), offsetof(StringModelParams, buzz), offsetof(StringModelParams, pol_detune),
-            offsetof(StringModelParams, pol_coupling), offsetof(StringModelParams, pol_width), offsetof(StringModelParams, body), offsetof(StringModelParams, body_size) };
-        const float lo[] = {0,0,0,0,0,0,0,1,1,0.05f,0,0,0.01f,0,0,0,0,0,0,0,0,0,0}, hi[] = {100,100,100,100,100,100,100,50,50,30,100,100,10,100,100,9,100,100,20,100,100,100,100};
+            offsetof(StringModelParams, pol_coupling), offsetof(StringModelParams, pol_width), offsetof(StringModelParams, body), offsetof(StringModelParams, body_size),
+            offsetof(StringModelParams, pickup_type), offsetof(StringModelParams, pickup2_pos), offsetof(StringModelParams, pickup_mix),
+            offsetof(StringModelParams, pickup_res), offsetof(StringModelParams, pickup_q), offsetof(StringModelParams, mute) };
+        const float lo[] = {0,0,0,0,0,0,0,1,1,0.05f,0,0,0.01f,0,0,0,0,0,0,0,0,0,0, 0,1,0,500,0,0},
+                    hi[] = {100,100,100,100,100,100,100,50,50,30,100,100,10,100,100,9,100,100,20,100,100,100,100, 1,50,100,8000,100,100};
         const double notes[] = { 27.5, 261.63, 4186.0 };
         int bad = 0; float peak = 0;
         for (int ex = 0; ex < STRING_EXC_COUNT; ex++) for (int extreme = 0; extreme < 2; extreme++) for (int k = 0; k < 3; k++) {

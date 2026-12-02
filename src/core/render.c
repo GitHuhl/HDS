@@ -1595,9 +1595,14 @@ float render_audio_block(HdsSampleEngine *se, HdsEngineState *engine, SynthVoice
                 }
                 if (shape_arr[osc] == WAVE_STRING) {
                     const ADSR *str_eg[4] = { &voices[v].vco1_eg, &voices[v].vco2_eg, &voices[v].vco3_eg, &voices[v].vco4_eg };
+                    // Mute's live MIDI source (same -1/CC/128=aftertouch convention as mod_source_cc).
+                    int msrc = (int)prog->str[osc].mute_src;
+                    float mute_ext = 0.0f;
+                    if (midi_live && msrc >= 0 && msrc < 128) mute_ext = midi_live->cc[msrc];
+                    else if (midi_live && msrc == 128) mute_ext = midi_live->channel_pressure;
                     osc_out[osc] = hds_string_render(&engine->strings, &voices[v].str_slot[osc], &voices[v].str_trigger[osc],
                         &prog->str[osc], hz_arr[osc], modulator_sum, str_eg[osc]->state == STATE_RELEASE,
-                        voices[v].midi_velocity, &osc_side_l[osc], &osc_side_r[osc]);
+                        voices[v].midi_velocity, mute_ext, &osc_side_l[osc], &osc_side_r[osc]);
                 } else
                 osc_out[osc] = render_fm_oscillator(
                     se,

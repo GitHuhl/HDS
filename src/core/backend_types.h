@@ -406,6 +406,16 @@ typedef struct {
     float pol_width;      // 0-100: stereo spread of the two polarizations
     float body;           // 0-100: resonant body mix
     float body_size;      // 0-100: body size (larger = lower resonances)
+    // Pickups (appended)
+    float pickup_type;    // 0 = displacement (ideal point sensor), 1 = magnetic (velocity over a small
+                          //     aperture, through the coil/cable resonance below)
+    float pickup2_pos;    // 1-50: second pickup's position (% of length from the nut)
+    float pickup_mix;     // 0-100: 0 = pickup 1 only, 100 = pickup 2 only
+    float pickup_res;     // 500-8000 Hz: magnetic pickup coil/cable resonance
+    float pickup_q;       // 0-100: that resonance's height
+    // Muting (appended)
+    float mute;           // 0-100: palm mute -- extra damping while the string sounds
+    float mute_src;       // -1 = none, 0-127 = MIDI CC number, 128 = channel aftertouch: adds to Mute live
 } StringModelParams;
 
 typedef struct {
@@ -2058,6 +2068,7 @@ typedef struct {
 typedef struct {
     float line[STRING_LINE_LEN];  // the loop: one round trip nut -> bridge -> nut
     int ni;                       // integer part of the loop delay (samples)
+    int ni_old; float ni_xf;      // when ni changes mid-note, the read crossfades from ni_old (ni_xf 0 -> 1)
     float frac_eta, frac_x1, frac_y1;                                   // fractional-delay allpass
     float disp_c, disp_x1[STRING_DISP_STAGES], disp_y1[STRING_DISP_STAGES]; // stiffness allpasses
     float loss_g, loss_a, loss_y1;                                      // frequency-dependent loss
@@ -2085,6 +2096,10 @@ typedef struct {
     float body_b0[STRING_BODY_MODES], body_a1[STRING_BODY_MODES], body_a2[STRING_BODY_MODES];
     float body_x1[STRING_BODY_MODES], body_x2[STRING_BODY_MODES], body_y1[STRING_BODY_MODES], body_y2[STRING_BODY_MODES];
     float dc_x1, dc_y1, dc_x1b, dc_y1b;
+    float mute_cur, cache_mute;   // smoothed effective mute 0..1, and its value at the last redesign
+    float pk_prev[2][2];          // magnetic pickups: previous aperture displacement [pickup][pol]
+    float pk_b0, pk_b1, pk_b2, pk_a1, pk_a2; // magnetic pickup resonance (2-pole lowpass)
+    float pk_x1[2], pk_x2[2], pk_y1[2], pk_y2[2]; // its state, mono and side
 } HdsStringVoice;
 
 typedef struct {

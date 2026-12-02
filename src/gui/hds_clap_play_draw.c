@@ -1016,7 +1016,7 @@ static void hds_play_render_dropdown(cairo_t *cr, HdsClapPlayViewState *vs, doub
 // the oscillator column's three inline knobs and the full String Edit panel (render and hit-test
 // both read it, so they can't disagree). Units are the backend's own (see StringModelParams).
 // ---------------------------------------------------------------------------------------------
-typedef enum { HDS_STR_FMT_INT, HDS_STR_FMT_PCT, HDS_STR_FMT_SEC, HDS_STR_FMT_CENTS, HDS_STR_FMT_NODE } HdsStrFmt;
+typedef enum { HDS_STR_FMT_INT, HDS_STR_FMT_PCT, HDS_STR_FMT_SEC, HDS_STR_FMT_CENTS, HDS_STR_FMT_NODE, HDS_STR_FMT_HZ, HDS_STR_FMT_PICKUP, HDS_STR_FMT_SRC } HdsStrFmt;
 typedef struct { size_t off; const char *label; float lo, hi; HdsStrFmt fmt; } HdsStrKnob;
 #define HDS_STR_K(field, label, lo, hi, fmt) { offsetof(StringModelParams, field), label, lo, hi, fmt }
 
@@ -1035,8 +1035,11 @@ static const HdsStrGroup HDS_STR_GROUPS[] = {
                      HDS_STR_K(stiffness, "Stiffness", 0, 100, HDS_STR_FMT_INT), HDS_STR_K(nonlinear, "Tension", 0, 100, HDS_STR_FMT_INT) } },
     { "Touch", 3, { HDS_STR_K(harmonic_node, "Harmonic", 0, 9, HDS_STR_FMT_NODE), HDS_STR_K(harmonic_amt, "Touch", 0, 100, HDS_STR_FMT_INT),
                     HDS_STR_K(buzz, "Fret Buzz", 0, 100, HDS_STR_FMT_INT) } },
-    { "Pickup & Body", 3, { HDS_STR_K(pickup_pos, "Pickup", 1, 50, HDS_STR_FMT_PCT), HDS_STR_K(body, "Body", 0, 100, HDS_STR_FMT_INT),
-                            HDS_STR_K(body_size, "Size", 0, 100, HDS_STR_FMT_INT) } },
+    { "Pickups", 6, { HDS_STR_K(pickup_type, "Type", 0, 1, HDS_STR_FMT_PICKUP), HDS_STR_K(pickup_pos, "Pickup 1", 1, 50, HDS_STR_FMT_PCT),
+                      HDS_STR_K(pickup2_pos, "Pickup 2", 1, 50, HDS_STR_FMT_PCT), HDS_STR_K(pickup_mix, "Blend", 0, 100, HDS_STR_FMT_INT),
+                      HDS_STR_K(pickup_res, "Res Freq", 500, 8000, HDS_STR_FMT_HZ), HDS_STR_K(pickup_q, "Res", 0, 100, HDS_STR_FMT_INT) } },
+    { "Body & Mute", 4, { HDS_STR_K(body, "Body", 0, 100, HDS_STR_FMT_INT), HDS_STR_K(body_size, "Size", 0, 100, HDS_STR_FMT_INT),
+                          HDS_STR_K(mute, "Mute", 0, 100, HDS_STR_FMT_INT), HDS_STR_K(mute_src, "Mute Src", -1, 128, HDS_STR_FMT_SRC) } },
     { "Polarization", 3, { HDS_STR_K(pol_detune, "Detune", 0, 20, HDS_STR_FMT_CENTS), HDS_STR_K(pol_coupling, "Coupling", 0, 100, HDS_STR_FMT_INT),
                            HDS_STR_K(pol_width, "Width", 0, 100, HDS_STR_FMT_INT) } },
 };
@@ -1053,6 +1056,16 @@ static void hds_str_value_text(const HdsStrKnob *k, float v, char *buf, size_t n
         case HDS_STR_FMT_SEC: if (v < 1.0f) snprintf(buf, n, "%dms", (int)(v * 1000.0f + 0.5f)); else snprintf(buf, n, "%.2fs", v); break;
         case HDS_STR_FMT_CENTS: snprintf(buf, n, "%.1fc", v); break;
         case HDS_STR_FMT_NODE: { int node = (int)(v + 0.5f); if (node < 2) snprintf(buf, n, "Off"); else snprintf(buf, n, "1/%d", node); break; }
+        case HDS_STR_FMT_HZ: if (v >= 1000.0f) snprintf(buf, n, "%.1fk", v / 1000.0f); else snprintf(buf, n, "%dHz", (int)(v + 0.5f)); break;
+        case HDS_STR_FMT_PICKUP: snprintf(buf, n, "%s", v >= 0.5f ? "Magnetic" : "Displace"); break;
+        case HDS_STR_FMT_SRC: { // same -1/CC/128 convention (and names) as the LFO/filter MIDI sources
+            int c = (int)lroundf(v);
+            if (c < 0) snprintf(buf, n, "Off"); else if (c == 128) snprintf(buf, n, "Aftertch");
+            else if (c == 1) snprintf(buf, n, "Wheel"); else if (c == 2) snprintf(buf, n, "Breath");
+            else if (c == 4) snprintf(buf, n, "Foot"); else if (c == 11) snprintf(buf, n, "Expr");
+            else snprintf(buf, n, "CC %d", c);
+            break;
+        }
         default: snprintf(buf, n, "%d", (int)(v + 0.5f)); break;
     }
 }
@@ -1123,7 +1136,10 @@ static void hds_str_render_panel(cairo_t *cr, HdsClapPlugin *p, int osc, double 
         hds_fx_left_text(cr, L.panel.x + 12.0, L.row_y[g] + 4.0, G->title);
         for (int k = 0; k < G->count; k++) {
             const HdsStrKnob *K = &G->knobs[k];
-            bool dim = group_dim || (K->off == offsetof(StringModelParams, harmonic_amt) && prog->str[osc].harmonic_node < 1.5f);
+            const StringModelParams *P = &prog->str[osc];
+            bool dim = group_dim || (K->off == offsetof(StringModelParams, harmonic_amt) && P->harmonic_node < 1.5f)
+                || ((K->off == offsetof(StringModelParams, pickup_res) || K->off == offsetof(StringModelParams, pickup_q)) && P->pickup_type < 0.5f)
+                || (K->off == offsetof(StringModelParams, pickup2_pos) && P->pickup_mix <= 0.0f);
             hds_str_draw_knob(cr, prog, osc, K, L.knob_x0 + k * HDS_STR_PANEL_KNOB_DX, L.row_y[g], HDS_STR_PANEL_KNOB_R, dim);
         }
     }

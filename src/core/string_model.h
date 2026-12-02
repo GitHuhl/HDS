@@ -8,9 +8,10 @@
 // One output sample of oscillator `osc`'s string for one voice. `*slot_ref` is that voice's
 // SynthVoice.str_slot[osc]; `*trigger` its str_trigger[osc] (a pending note-on pluck, consumed
 // here). `ext_in` is whatever the FM algorithm routes into this oscillator (used as excitation).
+// `mute_ext` (0..1) is the live value of StringModelParams.mute_src, added to the Mute knob.
 // Writes the stereo pair (pan-law weighted like the Unison Saw's) to out_l/out_r; returns mono.
 float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, const StringModelParams *sp,
-                        float hz, float ext_in, bool released, int velocity, float *out_l, float *out_r);
+                        float hz, float ext_in, bool released, int velocity, float mute_ext, float *out_l, float *out_r);
 
 // Gives a voice's string slot back to the pool (its Amp EG went idle, or the shape changed).
 void hds_string_release(HdsStringPool *pool, int *slot_ref);

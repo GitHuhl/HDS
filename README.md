@@ -221,9 +221,21 @@ the oscillator's column, and all of them under **String Edit…**.
 | Tension (`nonlinear`) | 0-100 | Tension modulation: loud notes start sharp and settle as they decay |
 | Harmonic, Touch (`harmonic_node`, `harmonic_amt`) | Off, 1/2-1/9; 0-100 | A finger lightly touching the string at 1/N of its length (flageolet harmonics) |
 | Fret Buzz (`buzz`) | 0-100 | The string slapping a fret near the nut when it swings wide |
-| Pickup (`pickup_pos`) | 1-50 % | Where the string is heard (from the nut) |
+| Type (`pickup_type`) | 0-1 | Displacement (an ideal point sensor) or Magnetic (velocity over the pole-piece width, through the coil/cable resonance -- an electric guitar or bass pickup) |
+| Pickup 1, Pickup 2, Blend (`pickup_pos`, `pickup2_pos`, `pickup_mix`) | 1-50 %; 0-100 | Where the two pickups sit (from the nut; 1-50 % covers both ends), and the blend between them |
+| Res Freq, Res (`pickup_res`, `pickup_q`) | 500-8000 Hz; 0-100 | Magnetic pickup's resonant peak and its height |
+| Mute, Mute Src (`mute`, `mute_src`) | 0-100; -1, 0-127, 128 | Palm mute: a damper resting near the bridge, damping highs first. Mute Src adds a live MIDI CC (or 128 = channel aftertouch) on top, so a pedal or the mod wheel chokes, half-mutes or opens notes while they sound, without clicks |
 | Body, Size (`body`, `body_size`) | 0-100 | Resonant body mix, and its size (larger = lower resonances) |
 | Detune, Coupling, Width (`pol_detune`, `pol_coupling`, `pol_width`) | 0-20 c; 0-100 | The second polarization: its tuning offset (beating), energy exchange with the first at the bridge, as a rate independent of pitch (two-stage decay, slow swells at high settings), and stereo spread |
+
+**A DI electric bass**, as a starting point: Exciter Pluck (Pick for a picked
+bass, Hammer plus some Fret Buzz for slap), Position 12-15 %, Decay 8-10 s,
+Damping 45, Release 0.05-0.1 s, Stiffness 25, Tension 20, Body 0,
+Polarization Detune 0.5 c and Width 0, Pickup Type Magnetic, Pickup 1 at 8 %
+(bridge) and Pickup 2 at 20-25 % (neck), Blend to taste, Res Freq about
+3 kHz. Mute 30-60 for a muted bass; set Mute Src to the mod wheel or a foot
+controller to play muting live. Put the oscillator in Mono for one-note-at-a-
+time bass lines.
 
 The loop is tuned exactly: the delay of the loss and stiffness filters at the
 fundamental is measured and taken out, and the fractional part is corrected at

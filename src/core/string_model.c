@@ -94,7 +94,7 @@ static void update_coeffs(HdsStringVoice *s, const StringModelParams *sp, float 
     // crossfade, or any control.
     if (s->cache_valid && fabsf(f / s->cache_f - 1.0f) < 0.0002f && fabsf(s->rel_mix - s->cache_rel) < 0.002f
         && memcmp(&s->cache_sp, sp, sizeof(*sp)) == 0) return;
-    s->cache_valid = true; s->cache_f = f; s->cache_rel = s->rel_mix; s->cache_sp = *sp;
+    s->cache_valid = true; s->cache_f = f; s->cache_rel = s->rel_mix; s->cache_mute = s->mute_cur; s->cache_sp = *sp;
 
     float t60 = clampf(sp->decay, 0.05f, 30.0f) * powf(261.63f / f, clamp01(sp->decay_keytrack / 100.0f));
     float tr = clampf(sp->release, 0.01f, 10.0f);
@@ -172,6 +172,11 @@ static void update_coeffs(HdsStringVoice *s, const StringModelParams *sp, float 
             dd = clampf(dd, 0.05f, 1.95f);
         }
         P->frac_eta = clampf((1.0f - dd) / (1.0f + dd), -0.95f, 0.95f);
+        // A whole-sample change of the loop length (Damping, Mute or Release moved the loss
+        // filter's delay, or a bend crossed a sample) would jump the read point -- a click.
+        // Crossfade the read from the old length to the new one instead.
+        if (P->ni != 0 && ni != P->ni) { P->ni_old = P->ni; P->ni_xf = 0.0f; }
+        else if (P->ni == 0) P->ni_xf = 1.0f;
         P->ni = ni;
     }
     s->half_len = 0.5f * (float)s->pol[0].ni;
@@ -191,6 +196,14 @@ static void update_coeffs(HdsStringVoice *s, const StringModelParams *sp, float 
         s->body_a2[m] = r * r;
         s->body_b0[m] = 0.5f * (1.0f - r * r);
     }
+
+    // Magnetic pickup: the coil's inductance against the cable's capacitance makes a resonant
+    // 2-pole lowpass (the presence peak of a passive bass or guitar).
+    float pw = 2.0f * (float)M_PI * clampf(sp->pickup_res, 500.0f, 8000.0f) / (float)SAMPLE_RATE;
+    float pq = 0.5f + clamp01(sp->pickup_q / 100.0f) * 5.5f;
+    float alpha = sinf(pw) / (2.0f * pq), cw = cosf(pw), a0 = 1.0f + alpha;
+    s->pk_b0 = 0.5f * (1.0f - cw) / a0; s->pk_b1 = (1.0f - cw) / a0; s->pk_b2 = s->pk_b0;
+    s->pk_a1 = -2.0f * cw / a0; s->pk_a2 = (1.0f - alpha) / a0;
 }
 
 // --- Pool ---
@@ -310,6 +323,10 @@ static void excite(HdsStringPool *pool, HdsStringVoice *s, const StringModelPara
 // that keeps everything downstream of it in normal range without ever being audible.
 static inline float bridge(HdsStringPol *P, int w) {
     float x = P->line[(w - P->ni) & STRING_LINE_MASK];
+    if (P->ni_xf < 1.0f) {
+        x = P->line[(w - P->ni_old) & STRING_LINE_MASK] + P->ni_xf * (x - P->line[(w - P->ni_old) & STRING_LINE_MASK]);
+        P->ni_xf += 1.0f / 48.0f;
+    }
     float y = P->frac_eta * x + P->frac_x1 - P->frac_eta * P->frac_y1;
     P->frac_x1 = x; P->frac_y1 = y;
     if (P->disp_c != 0.0f) {
@@ -339,7 +356,7 @@ static inline void pol_buzz(HdsStringPol *P, int w, float half, float th) {
 }
 
 float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, const StringModelParams *sp,
-                        float hz, float ext_in, bool released, int velocity, float *out_l, float *out_r) {
+                        float hz, float ext_in, bool released, int velocity, float mute_ext, float *out_l, float *out_r) {
     int idx = *slot_ref;
     if (idx >= 0 && (idx >= STRING_POOL_SIZE || pool->v[idx].owner != slot_ref)) { idx = -1; *slot_ref = -1; }
     if (*trigger) {
@@ -348,6 +365,7 @@ float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, const
         if (fresh) idx = claim_slot(pool, slot_ref);
         HdsStringVoice *s = &pool->v[idx];
         s->rel_mix = 0.0f;
+        s->mute_cur = clamp01(sp->mute / 100.0f + mute_ext); // a note starts at the current mute, no glide in
         s->cache_valid = false;
         update_coeffs(s, sp, hz);
         s->ctl_count = STRING_CTL_INTERVAL;
@@ -357,6 +375,9 @@ float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, const
     HdsStringVoice *s = &pool->v[idx];
 
     s->rel_mix += ((released ? 1.0f : 0.0f) - s->rel_mix) * 0.002f;
+    // Mute follows its knob plus its live MIDI source, smoothed over ~5 ms so a pedal or wheel
+    // move never clicks.
+    s->mute_cur += (clamp01(sp->mute / 100.0f + mute_ext) - s->mute_cur) * 0.004f;
     if (--s->ctl_count <= 0) { update_coeffs(s, sp, hz); s->ctl_count = STRING_CTL_INTERVAL; }
 
     // 1. Bridge: both loops complete one more sample, then the polarizations exchange energy.
@@ -386,6 +407,19 @@ float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, const
     if (buzz > 0.0f) {
         float th = 0.02f + (1.0f - buzz) * 0.3f;
         for (int p = 0; p < npol; p++) pol_buzz(&s->pol[p], w, half, th);
+    }
+
+    // Palm mute: a soft damper resting on the string near the bridge, applied where it touches
+    // (not by retuning the loss filter, so moving it never changes the loop length or clicks).
+    // Low partials barely move that close to the bridge and are damped least; the highs go
+    // first, leaving the muted thud. It follows mute_cur continuously, so a pedal, the mod wheel
+    // or aftertouch can choke, half-mute or open a note while it sounds.
+    if (s->mute_cur > 0.0005f) {
+        float amt = 0.45f * s->mute_cur;
+        for (int p = 0; p < npol; p++) {
+            pol_damp_at(&s->pol[p], w, half, 0.90f, amt);
+            pol_damp_at(&s->pol[p], w, half, 0.94f, amt);
+        }
     }
 
     // 3. Excitation at the pluck/strike/bow point.
@@ -429,11 +463,38 @@ float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, const
         if (s->pol2_on) pol_push(&s->pol[1], w, half, x0, e * STRING_POL2_SHARE);
     }
 
-    // 4. Pickup, body, output.
-    float xp = clampf(sp->pickup_pos / 100.0f, 0.01f, 0.5f);
-    float p0 = pol_disp(&s->pol[0], w, half, xp);
-    float p1 = s->pol2_on ? pol_disp(&s->pol[1], w, half, xp) : 0.0f;
-    s->energy += 0.0005f * (4.0f * p0 * p0 - s->energy);
+    // 4. Pickups, body, output.
+    // Displacement: the string's displacement at one point. Magnetic: what a coil hears -- the
+    // string's velocity (rate of change of the flux it disturbs), averaged over the width of the
+    // pole pieces, normalized at the fundamental so levels match across the keyboard, then the
+    // coil/cable resonance. Two pickups, blended; their positions' comb filters interact the way
+    // a real neck+bridge pair does.
+    bool magnetic = sp->pickup_type >= 0.5f;
+    float mix = clamp01(sp->pickup_mix / 100.0f);
+    float xps[2] = { clampf(sp->pickup_pos / 100.0f, 0.01f, 0.5f), clampf(sp->pickup2_pos / 100.0f, 0.01f, 0.5f) };
+    float pk[2] = { 0.0f, 0.0f }; // per polarization
+    float vnorm = (float)SAMPLE_RATE / (2.0f * (float)M_PI * fmaxf(s->f0, 20.0f));
+    for (int k = 0; k < 2; k++) {
+        float wk = k ? mix : 1.0f - mix;
+        if (wk <= 0.0f) continue;
+        for (int p = 0; p < npol; p++) {
+            float y;
+            if (magnetic) {
+                const float ap = 0.02f; // pole-piece aperture, as a fraction of the string length
+                y = 0.25f * pol_disp(&s->pol[p], w, half, xps[k] - ap) + 0.5f * pol_disp(&s->pol[p], w, half, xps[k])
+                  + 0.25f * pol_disp(&s->pol[p], w, half, xps[k] + ap);
+                float v = 0.38f * (y - s->pk_prev[k][p]) * vnorm; // 0.38: level-matched to the displacement pickup
+                s->pk_prev[k][p] = y;
+                y = v;
+            } else {
+                y = pol_disp(&s->pol[p], w, half, xps[k]);
+            }
+            pk[p] += wk * y;
+        }
+    }
+    float p0 = pk[0], p1 = pk[1];
+    float e0 = pol_disp(&s->pol[0], w, half, xps[0]);
+    s->energy += 0.0005f * (4.0f * e0 * e0 - s->energy);
 
     float mono = s->pol2_on ? (p0 + STRING_POL2_SHARE * p1) / (1.0f + STRING_POL2_SHARE) : p0;
     float body = clamp01(sp->body / 100.0f);
@@ -448,6 +509,14 @@ float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, const
         mono += body * STRING_BODY_GAIN * bsum;
     }
     float side = s->pol2_on ? clamp01(sp->pol_width / 100.0f) * 0.5f * (p0 - p1) : 0.0f;
+    if (magnetic) {
+        float in[2] = { mono, side }, out[2];
+        for (int c = 0; c < 2; c++) {
+            out[c] = s->pk_b0 * in[c] + s->pk_b1 * s->pk_x1[c] + s->pk_b2 * s->pk_x2[c] - s->pk_a1 * s->pk_y1[c] - s->pk_a2 * s->pk_y2[c];
+            s->pk_x2[c] = s->pk_x1[c]; s->pk_x1[c] = in[c]; s->pk_y2[c] = s->pk_y1[c]; s->pk_y1[c] = out[c];
+        }
+        mono = out[0]; side = out[1];
+    }
 
     // DC blockers (an off-center pluck or a bow leaves a slowly decaying offset).
     float m_out = mono - s->dc_x1 + 0.995f * s->dc_y1; s->dc_x1 = mono; s->dc_y1 = m_out;
@@ -475,4 +544,6 @@ void hds_string_default_params(StringModelParams *sp) {
     sp->harmonic_node = 0.0f; sp->harmonic_amt = 50.0f; sp->buzz = 0.0f;
     sp->pol_detune = 1.5f; sp->pol_coupling = 5.0f; sp->pol_width = 40.0f;
     sp->body = 35.0f; sp->body_size = 50.0f;
+    sp->pickup_type = 0.0f; sp->pickup2_pos = 25.0f; sp->pickup_mix = 0.0f; sp->pickup_res = 3500.0f; sp->pickup_q = 30.0f;
+    sp->mute = 0.0f; sp->mute_src = -1.0f;
 }
