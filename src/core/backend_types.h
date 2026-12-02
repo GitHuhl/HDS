@@ -416,7 +416,21 @@ typedef struct {
     // Muting (appended)
     float mute;           // 0-100: palm mute -- extra damping while the string sounds
     float mute_src;       // -1 = none, 0-127 = MIDI CC number, 128 = channel aftertouch: adds to Mute live
+    // String material and Mono-legato behavior (appended)
+    float string_type;    // StringType: modifies damping, decay, stiffness and attack on top of the knobs
+    float string_age;     // 0-100: new -> dead (duller, shorter)
+    float legato_mode;    // StringLegato: what an overlapping Mono-legato note does to the string
+    float legato_amt;     // 0-100: hammer-on tap / pull-off pluck strength
 } StringModelParams;
+
+typedef enum { STRING_TYPE_ROUND = 0, STRING_TYPE_HALF, STRING_TYPE_FLAT, STRING_TYPE_NYLON, STRING_TYPE_COUNT } StringType;
+typedef enum {
+    STRING_LEGATO_GLIDE = 0,  // pitch glides (Glide Time), no new excitation -- the classic synth legato
+    STRING_LEGATO_HAMMER,     // fretted: pitch changes at once; a new note is a hammer-on (fingertip tap),
+                              // falling back to a still-held note is a pull-off (small pluck)
+    STRING_LEGATO_REPLUCK,    // pitch changes at once and the string is plucked again
+    STRING_LEGATO_COUNT
+} StringLegato;
 
 typedef struct {
     float is_polyphonic;
@@ -1213,6 +1227,7 @@ typedef struct {
     // none), and a pluck requested by note-on, carried out by the next render (see string_model.c).
     int str_slot[4];
     bool str_trigger[4];
+    int str_legato[4]; // pending Mono-legato event for the next render: 0 none, 1 hammer-on, 2 pull-off
 } SynthVoice;
 
 
@@ -2096,7 +2111,8 @@ typedef struct {
     float body_b0[STRING_BODY_MODES], body_a1[STRING_BODY_MODES], body_a2[STRING_BODY_MODES];
     float body_x1[STRING_BODY_MODES], body_x2[STRING_BODY_MODES], body_y1[STRING_BODY_MODES], body_y2[STRING_BODY_MODES];
     float dc_x1, dc_y1, dc_x1b, dc_y1b;
-    float mute_cur, cache_mute;   // smoothed effective mute 0..1, and its value at the last redesign
+    float mute_cur, cache_mute;
+    int tap_t, tap_len; float tap_amp; // hammer-on fingertip tap in progress   // smoothed effective mute 0..1, and its value at the last redesign
     float pk_prev[2][2];          // magnetic pickups: previous aperture displacement [pickup][pol]
     float pk_b0, pk_b1, pk_b2, pk_a1, pk_a2; // magnetic pickup resonance (2-pole lowpass)
     float pk_x1[2], pk_x2[2], pk_y1[2], pk_y2[2]; // its state, mono and side

@@ -1016,7 +1016,7 @@ static void hds_play_render_dropdown(cairo_t *cr, HdsClapPlayViewState *vs, doub
 // the oscillator column's three inline knobs and the full String Edit panel (render and hit-test
 // both read it, so they can't disagree). Units are the backend's own (see StringModelParams).
 // ---------------------------------------------------------------------------------------------
-typedef enum { HDS_STR_FMT_INT, HDS_STR_FMT_PCT, HDS_STR_FMT_SEC, HDS_STR_FMT_CENTS, HDS_STR_FMT_NODE, HDS_STR_FMT_HZ, HDS_STR_FMT_PICKUP, HDS_STR_FMT_SRC } HdsStrFmt;
+typedef enum { HDS_STR_FMT_INT, HDS_STR_FMT_PCT, HDS_STR_FMT_SEC, HDS_STR_FMT_CENTS, HDS_STR_FMT_NODE, HDS_STR_FMT_HZ, HDS_STR_FMT_PICKUP, HDS_STR_FMT_SRC, HDS_STR_FMT_STRTYPE, HDS_STR_FMT_LEGATO } HdsStrFmt;
 typedef struct { size_t off; const char *label; float lo, hi; HdsStrFmt fmt; } HdsStrKnob;
 #define HDS_STR_K(field, label, lo, hi, fmt) { offsetof(StringModelParams, field), label, lo, hi, fmt }
 
@@ -1033,6 +1033,8 @@ static const HdsStrGroup HDS_STR_GROUPS[] = {
     { "String", 6, { HDS_STR_K(decay, "Decay", 0.05f, 30, HDS_STR_FMT_SEC), HDS_STR_K(damping, "Damping", 0, 100, HDS_STR_FMT_INT),
                      HDS_STR_K(decay_keytrack, "Key Trk", 0, 100, HDS_STR_FMT_INT), HDS_STR_K(release, "Release", 0.01f, 10, HDS_STR_FMT_SEC),
                      HDS_STR_K(stiffness, "Stiffness", 0, 100, HDS_STR_FMT_INT), HDS_STR_K(nonlinear, "Tension", 0, 100, HDS_STR_FMT_INT) } },
+    { "Material & Legato", 4, { HDS_STR_K(string_type, "Type", 0, 3, HDS_STR_FMT_STRTYPE), HDS_STR_K(string_age, "Age", 0, 100, HDS_STR_FMT_INT),
+                                HDS_STR_K(legato_mode, "Legato", 0, 2, HDS_STR_FMT_LEGATO), HDS_STR_K(legato_amt, "Tap", 0, 100, HDS_STR_FMT_INT) } },
     { "Touch", 3, { HDS_STR_K(harmonic_node, "Harmonic", 0, 9, HDS_STR_FMT_NODE), HDS_STR_K(harmonic_amt, "Touch", 0, 100, HDS_STR_FMT_INT),
                     HDS_STR_K(buzz, "Fret Buzz", 0, 100, HDS_STR_FMT_INT) } },
     { "Pickups", 6, { HDS_STR_K(pickup_type, "Type", 0, 1, HDS_STR_FMT_PICKUP), HDS_STR_K(pickup_pos, "Pickup 1", 1, 50, HDS_STR_FMT_PCT),
@@ -1057,6 +1059,8 @@ static void hds_str_value_text(const HdsStrKnob *k, float v, char *buf, size_t n
         case HDS_STR_FMT_CENTS: snprintf(buf, n, "%.1fc", v); break;
         case HDS_STR_FMT_NODE: { int node = (int)(v + 0.5f); if (node < 2) snprintf(buf, n, "Off"); else snprintf(buf, n, "1/%d", node); break; }
         case HDS_STR_FMT_HZ: if (v >= 1000.0f) snprintf(buf, n, "%.1fk", v / 1000.0f); else snprintf(buf, n, "%dHz", (int)(v + 0.5f)); break;
+        case HDS_STR_FMT_STRTYPE: { static const char *const n4[] = { "Round", "Half", "Flat", "Nylon" }; int i = (int)lroundf(v); snprintf(buf, n, "%s", n4[i < 0 ? 0 : i > 3 ? 3 : i]); break; }
+        case HDS_STR_FMT_LEGATO: { static const char *const n3[] = { "Glide", "Hammer", "Re-pluck" }; int i = (int)lroundf(v); snprintf(buf, n, "%s", n3[i < 0 ? 0 : i > 2 ? 2 : i]); break; }
         case HDS_STR_FMT_PICKUP: snprintf(buf, n, "%s", v >= 0.5f ? "Magnetic" : "Displace"); break;
         case HDS_STR_FMT_SRC: { // same -1/CC/128 convention (and names) as the LFO/filter MIDI sources
             int c = (int)lroundf(v);
@@ -1139,7 +1143,8 @@ static void hds_str_render_panel(cairo_t *cr, HdsClapPlugin *p, int osc, double 
             const StringModelParams *P = &prog->str[osc];
             bool dim = group_dim || (K->off == offsetof(StringModelParams, harmonic_amt) && P->harmonic_node < 1.5f)
                 || ((K->off == offsetof(StringModelParams, pickup_res) || K->off == offsetof(StringModelParams, pickup_q)) && P->pickup_type < 0.5f)
-                || (K->off == offsetof(StringModelParams, pickup2_pos) && P->pickup_mix <= 0.0f);
+                || (K->off == offsetof(StringModelParams, pickup2_pos) && P->pickup_mix <= 0.0f)
+                || (K->off == offsetof(StringModelParams, legato_amt) && (int)lroundf(P->legato_mode) != STRING_LEGATO_HAMMER);
             hds_str_draw_knob(cr, prog, osc, K, L.knob_x0 + k * HDS_STR_PANEL_KNOB_DX, L.row_y[g], HDS_STR_PANEL_KNOB_R, dim);
         }
     }

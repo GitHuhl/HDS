@@ -96,7 +96,18 @@ static void update_coeffs(HdsStringVoice *s, const StringModelParams *sp, float 
         && memcmp(&s->cache_sp, sp, sizeof(*sp)) == 0) return;
     s->cache_valid = true; s->cache_f = f; s->cache_rel = s->rel_mix; s->cache_mute = s->mute_cur; s->cache_sp = *sp;
 
-    float t60 = clampf(sp->decay, 0.05f, 30.0f) * powf(261.63f / f, clamp01(sp->decay_keytrack / 100.0f));
+    // String material and age, on top of the knobs (Roundwound changes nothing): the outer
+    // winding's shape decides how much the string rubs its own energy away at high frequencies
+    // (flat ribbon: a lot; round wire: least), how stiff it is, and how long it sustains.
+    // Age (dirt and corrosion in the windings) dulls and shortens any of them.
+    static const float TYPE_DECAY[STRING_TYPE_COUNT] = { 1.0f, 0.85f, 0.7f, 0.6f };
+    static const float TYPE_DAMP[STRING_TYPE_COUNT]  = { 0.0f, 0.3f, 0.6f, 0.5f };
+    static const float TYPE_STIFF[STRING_TYPE_COUNT] = { 1.0f, 0.8f, 0.6f, 0.3f };
+    int stype = (int)(sp->string_type + 0.5f);
+    if (stype < 0 || stype >= STRING_TYPE_COUNT) stype = STRING_TYPE_ROUND;
+    float age = clamp01(sp->string_age / 100.0f);
+    float t60 = clampf(sp->decay, 0.05f, 30.0f) * powf(261.63f / f, clamp01(sp->decay_keytrack / 100.0f))
+              * TYPE_DECAY[stype] * (1.0f - 0.5f * age);
     float tr = clampf(sp->release, 0.01f, 10.0f);
     if (tr > t60) tr = t60; // releasing never makes the string ring longer
     float T = expf(logf(t60) + (logf(tr) - logf(t60)) * s->rel_mix);
@@ -104,6 +115,8 @@ static void update_coeffs(HdsStringVoice *s, const StringModelParams *sp, float 
     // Damping: how much shorter the decay is 8 partials up than at the fundamental (0 = same,
     // 100 = 1/30th). The damper (release) also mutes highs first.
     float d = clamp01(sp->damping / 100.0f);
+    d += (1.0f - d) * TYPE_DAMP[stype];
+    d += (1.0f - d) * 0.5f * age;
     d += (1.0f - d) * 0.5f * s->rel_mix;
     float hi_ratio = 1.0f - 0.967f * powf(d, 0.8f);
     // Stiffness -> inharmonicity B (partial n sounds at n*f0*sqrt(1 + B n^2); a piano's bass
@@ -112,7 +125,7 @@ static void update_coeffs(HdsStringVoice *s, const StringModelParams *sp, float 
     float stiff = clamp01(sp->stiffness / 100.0f);
     float c = 0.0f;
     if (stiff > 0.005f) {
-        float B = 0.01f * powf(stiff, 2.0f);
+        float B = 0.01f * powf(stiff, 2.0f) * TYPE_STIFF[stype];
         float w0 = 2.0f * (float)M_PI * f / (float)SAMPLE_RATE;
         int n_ref = 8;
         while (n_ref > 2 && (float)n_ref * w0 * sqrtf(1.0f + B * (float)(n_ref * n_ref)) > 0.85f * (float)M_PI) n_ref--;
@@ -264,7 +277,12 @@ static void excite(HdsStringPool *pool, HdsStringVoice *s, const StringModelPara
     int type = (int)sp->exciter;
     if (type < 0 || type >= STRING_EXC_COUNT) type = STRING_EXC_PLUCK;
     s->exc_type = type;
-    float bright = clamp01(sp->exc_bright / 100.0f + (sp->exc_vel_bright / 100.0f) * (s->vel01 - 0.65f) * 1.2f);
+    // A smooth (flat/half wound) or nylon string, or an old one, has a softer attack too.
+    static const float TYPE_BRIGHT[STRING_TYPE_COUNT] = { 1.0f, 0.85f, 0.7f, 0.75f };
+    int stype = (int)(sp->string_type + 0.5f);
+    if (stype < 0 || stype >= STRING_TYPE_COUNT) stype = STRING_TYPE_ROUND;
+    float bright = clamp01((sp->exc_bright / 100.0f + (sp->exc_vel_bright / 100.0f) * (s->vel01 - 0.65f) * 1.2f)
+                           * TYPE_BRIGHT[stype] * (1.0f - 0.3f * clamp01(sp->string_age / 100.0f)));
     float hard = clamp01(sp->exc_hardness / 100.0f);
     float noise = clamp01(sp->exc_noise / 100.0f);
     float fc = 150.0f * exp2f(bright * 7.0f);
@@ -355,7 +373,26 @@ static inline void pol_buzz(HdsStringPol *P, int w, float half, float th) {
     else if (y < -th) pol_push(P, w, half, xb, -0.9f * (y + th));
 }
 
-float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, const StringModelParams *sp,
+// Mono-legato hammer-on (1) / pull-off (2) on a sounding string. The pitch has already moved (the
+// voice's frequency was set straight to the new note, and the loop length crossfades). A hammer-on
+// is a fingertip landing on the fret: a short tap right by it that also takes a little energy out
+// of what was ringing. A pull-off is the finger leaving the fret sideways: a small pluck near it.
+static void legato_event(HdsStringPool *pool, HdsStringVoice *s, const StringModelParams *sp, int event, int velocity) {
+    float amt = clamp01(sp->legato_amt / 100.0f) * (0.3f + 0.7f * clamp01((float)velocity / 127.0f));
+    if (amt <= 0.0f) return;
+    int npol = s->pol2_on ? 2 : 1;
+    for (int p = 0; p < npol; p++) for (int i = 0; i < STRING_LINE_LEN; i++) s->pol[p].line[i] *= (event == 1 ? 0.9f : 0.95f);
+    if (event == 1) {
+        // A short raised-cosine force burst ~2 ms long, 3 % of the length from the fret, through
+        // the dynamic excitation path (step 3 of the per-sample loop).
+        s->tap_t = 0; s->tap_len = (int)(0.002f * (float)SAMPLE_RATE); s->tap_amp = 0.35f * amt;
+    } else {
+        add_pluck_shape(pool, s, 0, 0.05f, 0.25f * amt, 2.0f);
+        if (s->pol2_on) add_pluck_shape(pool, s, 1, 0.05f, 0.25f * amt * STRING_POL2_SHARE, 2.0f);
+    }
+}
+
+float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, int *legato, const StringModelParams *sp,
                         float hz, float ext_in, bool released, int velocity, float mute_ext, float *out_l, float *out_r) {
     int idx = *slot_ref;
     if (idx >= 0 && (idx >= STRING_POOL_SIZE || pool->v[idx].owner != slot_ref)) { idx = -1; *slot_ref = -1; }
@@ -371,8 +408,15 @@ float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, const
         s->ctl_count = STRING_CTL_INTERVAL;
         excite(pool, s, sp, velocity, fresh);
     }
-    if (idx < 0) { if (out_l) *out_l = 0.0f; if (out_r) *out_r = 0.0f; return 0.0f; }
+    if (idx < 0) { *legato = 0; if (out_l) *out_l = 0.0f; if (out_r) *out_r = 0.0f; return 0.0f; }
     HdsStringVoice *s = &pool->v[idx];
+    if (*legato) {
+        int ev = *legato; *legato = 0;
+        s->cache_valid = false; // the pitch jumped: redesign now, not up to 16 samples later
+        update_coeffs(s, sp, hz);
+        s->ctl_count = STRING_CTL_INTERVAL;
+        legato_event(pool, s, sp, ev, velocity);
+    }
 
     s->rel_mix += ((released ? 1.0f : 0.0f) - s->rel_mix) * 0.002f;
     // Mute follows its knob plus its live MIDI source, smoothed over ~5 ms so a pedal or wheel
@@ -430,6 +474,12 @@ float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, const
         e += s->exc_amp * s->exc_env * rng_bipolar(&s->rng);
         s->exc_env *= s->exc_decay;
         s->exc_t++;
+    }
+    if (s->tap_t < s->tap_len) { // hammer-on fingertip tap (legato_event), right by the fret
+        float ph = (float)s->tap_t / (float)s->tap_len;
+        float tap = s->tap_amp * (1.0f - cosf(2.0f * (float)M_PI * ph)) / (float)s->tap_len;
+        for (int p = 0; p < npol; p++) pol_push(&s->pol[p], w, half, 0.03f, p ? tap * STRING_POL2_SHARE : tap);
+        s->tap_t++;
     }
     if (s->hammer_on) {
         float ys = pol_disp(&s->pol[0], w, half, x0);
@@ -546,4 +596,6 @@ void hds_string_default_params(StringModelParams *sp) {
     sp->body = 35.0f; sp->body_size = 50.0f;
     sp->pickup_type = 0.0f; sp->pickup2_pos = 25.0f; sp->pickup_mix = 0.0f; sp->pickup_res = 3500.0f; sp->pickup_q = 30.0f;
     sp->mute = 0.0f; sp->mute_src = -1.0f;
+    sp->string_type = (float)STRING_TYPE_ROUND; sp->string_age = 0.0f;
+    sp->legato_mode = (float)STRING_LEGATO_HAMMER; sp->legato_amt = 50.0f;
 }

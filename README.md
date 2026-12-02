@@ -224,6 +224,8 @@ the oscillator's column, and all of them under **String Edit…**.
 | Type (`pickup_type`) | 0-1 | Displacement (an ideal point sensor) or Magnetic (velocity over the pole-piece width, through the coil/cable resonance -- an electric guitar or bass pickup) |
 | Pickup 1, Pickup 2, Blend (`pickup_pos`, `pickup2_pos`, `pickup_mix`) | 1-50 %; 0-100 | Where the two pickups sit (from the nut; 1-50 % covers both ends), and the blend between them |
 | Res Freq, Res (`pickup_res`, `pickup_q`) | 500-8000 Hz; 0-100 | Magnetic pickup's resonant peak and its height |
+| String Type, Age (`string_type`, `string_age`) | Round, Half, Flat, Nylon; 0-100 | The string's material, applied on top of the other controls: flatwound and nylon lose their highs much faster, sustain less, are less stiff and attack softer; Age (new to dead) dulls and shortens any of them |
+| Legato, Tap (`legato_mode`, `legato_amt`) | Glide, Hammer, Re-pluck; 0-100 | What an overlapping note does in Mono legato. Glide: the usual portamento. Hammer: like a fretted string, the pitch changes at once with a fingertip tap (a hammer-on), and falling back to a still-held note is a pull-off (a small pluck) -- the string keeps ringing through both. Re-pluck: pitch changes at once and the string is plucked again. Tap sets the hammer-on/pull-off strength |
 | Mute, Mute Src (`mute`, `mute_src`) | 0-100; -1, 0-127, 128 | Palm mute: a damper resting near the bridge, damping highs first. Mute Src adds a live MIDI CC (or 128 = channel aftertouch) on top, so a pedal or the mod wheel chokes, half-mutes or opens notes while they sound, without clicks |
 | Body, Size (`body`, `body_size`) | 0-100 | Resonant body mix, and its size (larger = lower resonances) |
 | Detune, Coupling, Width (`pol_detune`, `pol_coupling`, `pol_width`) | 0-20 c; 0-100 | The second polarization: its tuning offset (beating), energy exchange with the first at the bridge, as a rate independent of pitch (two-stage decay, slow swells at high settings), and stereo spread |
@@ -234,8 +236,9 @@ Damping 45, Release 0.05-0.1 s, Stiffness 25, Tension 20, Body 0,
 Polarization Detune 0.5 c and Width 0, Pickup Type Magnetic, Pickup 1 at 8 %
 (bridge) and Pickup 2 at 20-25 % (neck), Blend to taste, Res Freq about
 3 kHz. Mute 30-60 for a muted bass; set Mute Src to the mod wheel or a foot
-controller to play muting live. Put the oscillator in Mono for one-note-at-a-
-time bass lines.
+controller to play muting live. Put the Program in Mono with Legato on Hammer
+for bass lines with hammer-ons and pull-offs; String Type Flat for a vintage
+flatwound thump, Round for a modern bright tone.
 
 The loop is tuned exactly: the delay of the loss and stiffness filters at the
 fundamental is measured and taken out, and the fractional part is corrected at

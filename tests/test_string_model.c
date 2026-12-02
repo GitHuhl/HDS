@@ -6,6 +6,7 @@
 #include "test_common.h"
 
 static HdsStringPool g_pool;
+static int g_leg = 0;
 #define N_MAX (48000 * 3)
 static float g_buf[N_MAX];
 
@@ -13,7 +14,7 @@ static void render(const StringModelParams *sp, double hz, int n, int release_at
     int slot = -1; bool trig = true;
     for (int i = 0; i < n; i++) {
         float l, r;
-        g_buf[i] = hds_string_render(&g_pool, &slot, &trig, sp, (float)hz, 0.0f, i >= release_at, velocity, 0.0f, &l, &r);
+        g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &g_leg, sp, (float)hz, 0.0f, i >= release_at, velocity, 0.0f, &l, &r);
     }
     hds_string_release(&g_pool, &slot);
 }
@@ -92,11 +93,11 @@ int main(void) {
         StringModelParams sp; hds_string_default_params(&sp);
         sp.body = 0; sp.decay = 9; sp.pickup_type = 1; sp.pickup_mix = 50; sp.pickup_pos = 8; sp.pickup2_pos = 22;
         int slot = -1; bool trig = true;
-        for (int i = 0; i < N_MAX; i++) { float l, r; g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &sp, 55.0f, 0.0f, false, 100, 0.0f, &l, &r); }
+        for (int i = 0; i < N_MAX; i++) { float l, r; g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &g_leg, &sp, 55.0f, 0.0f, false, 100, 0.0f, &l, &r); }
         hds_string_release(&g_pool, &slot);
         double open_t60 = 60.0 / (20.0 * log10(rms(9600, 2400) / rms(72000, 2400)) / 1.3);
         sp.mute = 100; slot = -1; trig = true;
-        for (int i = 0; i < N_MAX; i++) { float l, r; g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &sp, 55.0f, 0.0f, false, 100, 0.0f, &l, &r); }
+        for (int i = 0; i < N_MAX; i++) { float l, r; g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &g_leg, &sp, 55.0f, 0.0f, false, 100, 0.0f, &l, &r); }
         hds_string_release(&g_pool, &slot);
         double muted_t60 = 60.0 / (20.0 * log10(rms(2400, 2400) / rms(9600, 2400)) / 0.15);
         test_check(muted_t60 < 0.5 && open_t60 > 5.0, "string_model/mute_decay", "T60 open %.2f s, Mute 100 %.3f s", open_t60, muted_t60);
@@ -106,7 +107,7 @@ int main(void) {
             slot = -1; trig = true; double mx = 0; float prev = 0;
             for (int i = 0; i < 72000; i++) {
                 float l, r, ext = (pass && ((i / 6000) & 1)) ? 1.0f : 0.0f;
-                float y = hds_string_render(&g_pool, &slot, &trig, &sp, 82.41f, 0.0f, false, 100, ext, &l, &r);
+                float y = hds_string_render(&g_pool, &slot, &trig, &g_leg, &sp, 82.41f, 0.0f, false, 100, ext, &l, &r);
                 if (i > 4800 && fabsf(y - prev) > mx) mx = fabsf(y - prev);
                 prev = y;
             }
@@ -114,6 +115,44 @@ int main(void) {
             steps[pass] = mx;
         }
         test_check(steps[1] <= steps[0] * 1.1, "string_model/mute_no_clicks", "largest step %.4f with the mute moving vs %.4f open", steps[1], steps[0]);
+    }
+    // 5b. String material: a flatwound loses its highs much faster than a roundwound, and a dead
+    //     (Age 100) roundwound sustains for less time than a new one.
+    {
+        double hl[2], t60[2];
+        for (int k = 0; k < 2; k++) {
+            StringModelParams sp; hds_string_default_params(&sp);
+            sp.body = 0; sp.decay = 9; sp.pickup_type = 1;
+            if (k) sp.string_type = STRING_TYPE_FLAT;
+            render(&sp, 55.0, N_MAX, N_MAX, 100);
+            double lo = 0, hi = 0;
+            for (int n = 1; n <= 4; n++) lo += mag_at(24000, 4800, n * 55.0);
+            for (int n = 8; n <= 16; n++) hi += mag_at(24000, 4800, n * 55.0);
+            hl[k] = hi / lo;
+        }
+        for (int k = 0; k < 2; k++) {
+            StringModelParams sp; hds_string_default_params(&sp); sp.body = 0; sp.decay = 9; sp.string_age = k ? 100.0f : 0.0f;
+            render(&sp, 55.0, N_MAX, N_MAX, 100);
+            t60[k] = 60.0 / (20.0 * log10(rms(9600, 4800) / rms(96000, 4800)) / 1.8);
+        }
+        test_check(hl[1] < hl[0] * 0.4 && t60[1] < t60[0] * 0.8, "string_model/string_types",
+                   "highs/lows at 0.5 s: flat %.4f vs round %.4f; T60 old %.2f s vs new %.2f s", hl[1], hl[0], t60[1], t60[0]);
+    }
+    // 5c. Hammer-on: the pitch changes at once (within 10 ms) without restarting the note, and a
+    //     pull-off back down does the same.
+    {
+        StringModelParams sp; hds_string_default_params(&sp); sp.body = 0; sp.decay = 9; sp.nonlinear = 0;
+        int slot = -1; bool trig = true;
+        for (int i = 0; i < N_MAX; i++) {
+            float l, r; double hz = (i >= 24000 && i < 72000) ? 98.0 : 82.41;
+            if (i == 24000) g_leg = 1; else if (i == 72000) g_leg = 2;
+            g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &g_leg, &sp, (float)hz, 0.0f, false, 100, 0.0f, &l, &r);
+        }
+        hds_string_release(&g_pool, &slot);
+        double up = 1200.0 * log2(peak_freq(24480, 9600, 98.0) / 98.0), down = 1200.0 * log2(peak_freq(72480, 9600, 82.41) / 82.41);
+        double before = rms(21600, 2400), after = rms(24240, 2400);
+        test_check(fabs(up) < 5.0 && fabs(down) < 5.0 && after > 0.4 * before, "string_model/hammer_on",
+                   "pitch after hammer-on %+.1f c, after pull-off %+.1f c; level %.3f -> %.3f", up, down, before, after);
     }
     // 5. No built-in tremolo: at default settings the amplitude envelope (10 ms RMS, decay trend
     //    removed) never swings more than +-1.5 dB at any rate from 0.2 to 20 Hz, on any of four
@@ -148,9 +187,10 @@ int main(void) {
             offsetof(StringModelParams, harmonic_node), offsetof(StringModelParams, harmonic_amt), offsetof(StringModelParams, buzz), offsetof(StringModelParams, pol_detune),
             offsetof(StringModelParams, pol_coupling), offsetof(StringModelParams, pol_width), offsetof(StringModelParams, body), offsetof(StringModelParams, body_size),
             offsetof(StringModelParams, pickup_type), offsetof(StringModelParams, pickup2_pos), offsetof(StringModelParams, pickup_mix),
-            offsetof(StringModelParams, pickup_res), offsetof(StringModelParams, pickup_q), offsetof(StringModelParams, mute) };
-        const float lo[] = {0,0,0,0,0,0,0,1,1,0.05f,0,0,0.01f,0,0,0,0,0,0,0,0,0,0, 0,1,0,500,0,0},
-                    hi[] = {100,100,100,100,100,100,100,50,50,30,100,100,10,100,100,9,100,100,20,100,100,100,100, 1,50,100,8000,100,100};
+            offsetof(StringModelParams, pickup_res), offsetof(StringModelParams, pickup_q), offsetof(StringModelParams, mute),
+            offsetof(StringModelParams, string_type), offsetof(StringModelParams, string_age), offsetof(StringModelParams, legato_amt) };
+        const float lo[] = {0,0,0,0,0,0,0,1,1,0.05f,0,0,0.01f,0,0,0,0,0,0,0,0,0,0, 0,1,0,500,0,0, 0,0,0},
+                    hi[] = {100,100,100,100,100,100,100,50,50,30,100,100,10,100,100,9,100,100,20,100,100,100,100, 1,50,100,8000,100,100, 3,100,100};
         const double notes[] = { 27.5, 261.63, 4186.0 };
         int bad = 0; float peak = 0;
         for (int ex = 0; ex < STRING_EXC_COUNT; ex++) for (int extreme = 0; extreme < 2; extreme++) for (int k = 0; k < 3; k++) {

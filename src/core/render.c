@@ -1601,7 +1601,7 @@ float render_audio_block(HdsSampleEngine *se, HdsEngineState *engine, SynthVoice
                     if (midi_live && msrc >= 0 && msrc < 128) mute_ext = midi_live->cc[msrc];
                     else if (midi_live && msrc == 128) mute_ext = midi_live->channel_pressure;
                     osc_out[osc] = hds_string_render(&engine->strings, &voices[v].str_slot[osc], &voices[v].str_trigger[osc],
-                        &prog->str[osc], hz_arr[osc], modulator_sum, str_eg[osc]->state == STATE_RELEASE,
+                        &voices[v].str_legato[osc], &prog->str[osc], hz_arr[osc], modulator_sum, str_eg[osc]->state == STATE_RELEASE,
                         voices[v].midi_velocity, mute_ext, &osc_side_l[osc], &osc_side_r[osc]);
                 } else
                 osc_out[osc] = render_fm_oscillator(

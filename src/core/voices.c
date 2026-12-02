@@ -37,7 +37,7 @@ void init_voice(SynthVoice *voice) {
     voice->vco1_using_own_ampeg = false; voice->vco2_using_own_ampeg = false;
     voice->vco3_using_own_ampeg = false; voice->vco4_using_own_ampeg = false;
     voice->vco1_drum_bus = 0; voice->vco2_drum_bus = 0; voice->vco3_drum_bus = 0; voice->vco4_drum_bus = 0;
-    for (int o = 0; o < 4; o++) { voice->str_slot[o] = -1; voice->str_trigger[o] = false; }
+    for (int o = 0; o < 4; o++) { voice->str_slot[o] = -1; voice->str_trigger[o] = false; voice->str_legato[o] = 0; }
     for (int l = 0; l < LFO_COUNT; l++) {
         voice->lfo_phase[l] = 0.0f;
         voice->lfo_decim_counter[l] = 0;
@@ -125,6 +125,22 @@ static float hds_note_to_hz(const SynthSharedControls *knobs, int note) {
 // simultaneously-mono-mode Combi Programs never collide on voice 0 -- a direct generalization of
 // today's hardcoded "mono always uses voice 0", byte-identical when target_program is always 0
 // (Single Program/Sequencer modes).
+// Plucked String oscillators in Mono legato (see StringLegato): a fretted string doesn't glide, it
+// changes pitch at once, and a hammer-on/pull-off (event 1/2) or a re-pluck excites it. Glide
+// mode leaves everything to the ordinary portamento, as for every other shape.
+static void string_legato_event(SynthVoice *voice, const ProgramState *prog, float target_hz, int event) {
+    float shapes[4] = { prog->vco1_shape, prog->vco2_shape, prog->vco3_shape, prog->vco4_shape };
+    float *cur[4] = { &voice->vco1_current_freq, &voice->vco2_current_freq, &voice->vco3_current_freq, &voice->vco4_current_freq };
+    for (int o = 0; o < 4; o++) {
+        if ((WaveType)(int)shapes[o] != WAVE_STRING) continue;
+        int mode = (int)(prog->str[o].legato_mode + 0.5f);
+        if (mode == STRING_LEGATO_GLIDE) continue;
+        *cur[o] = target_hz;
+        if (mode == STRING_LEGATO_HAMMER) voice->str_legato[o] = event;
+        else voice->str_trigger[o] = true;
+    }
+}
+
 void handle_note_on(HdsSampleEngine *se, SynthVoice voices[], SynthSharedControls *knobs, float global_lfo_phases[COMBI_PROGRAM_COUNT + 1][LFO_COUNT], int target_program, int note, int velocity, bool poly_mode_active, MonoNoteStack *mono_stack) {
     // FX_TYPE_HARDTUNE's own global note tracker (see its own comment) -- unconditional on
     // poly_mode_active, unlike the Program-scoped mono_stack just below.
@@ -298,6 +314,7 @@ void handle_note_on(HdsSampleEngine *se, SynthVoice voices[], SynthSharedControl
     } else {
         // An overlapping legato note: this is an actual audible glide, so reroll its time.
         voices[slot].glide_time_multiplier = roll_glide_multiplier(prog->mono_glide_random);
+        string_legato_event(&voices[slot], prog, target_hz, 1); // a hammer-on, for fretted strings
     }
     if (!poly_mode_active) mono_stack_push(mono_stack, note, velocity);
 }
@@ -381,6 +398,7 @@ void handle_note_off(HdsSampleEngine *se, SynthVoice voices[], const SynthShared
         mono_voice->vco4_target_freq = target_hz;
         // Falling back to a still-held note is also a real audible glide -- reroll its time too.
         mono_voice->glide_time_multiplier = roll_glide_multiplier(knobs->programs[target_program].mono_glide_random);
+        string_legato_event(mono_voice, &knobs->programs[target_program], target_hz, 2); // a pull-off, for fretted strings
         // Falling back to a still-held note never retriggers or releases -- the sound never stopped.
     } else if (midi_live->sustain_held) {
         mono_voice->sustain_pending = true;
