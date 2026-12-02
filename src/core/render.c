@@ -3,7 +3,6 @@
 #include "core/backend.h"
 #include "core/sample_engine.h"
 #include "core/engine_internal.h"
-#include "core/string_model.h"
 
 // FIXED: Restored 'p->s' to reference sustain data properties correctly
 // Everything tick_adsr() needs BESIDES the envelope instance's own dynamic state (current_level/
@@ -247,6 +246,11 @@ static inline float apply_sine_drive(float sine_val, float drive) {
     if (d <= 0.0f) return sine_val;
     float pre_gain = d * 8.0f;
     return tanhf(sine_val * pre_gain) / tanhf(pre_gain);
+}
+
+static inline WaveType hds_known_shape(float v) {
+    int i = (int)v;
+    return (i < 0 || i > (int)WAVE_REVSAW) ? WAVE_SAW : (WaveType)i;
 }
 
 float lookup_osc_sample(WaveType type, float phase, float dt, float pulse_width_frac, float *tri_integrator, float curve_drive) {
@@ -1144,15 +1148,6 @@ float render_audio_block(HdsSampleEngine *se, HdsEngineState *engine, SynthVoice
                 else tick_adsr(&voices[v].assign_eg[e-4], &eg_rates[pidx][e], eg_sustain_chase_rate);
             }
             release_idle_sample_streams(se, &voices[v]); // WAVE_SAMPLE: free any DFD stream this voice's oscillator(s) no longer need
-            // WAVE_STRING: give back a string whose oscillator went quiet or stopped being a string.
-            {
-                const ADSR *egs[4] = { &voices[v].vco1_eg, &voices[v].vco2_eg, &voices[v].vco3_eg, &voices[v].vco4_eg };
-                float shapes[4] = { prog->vco1_shape, prog->vco2_shape, prog->vco3_shape, prog->vco4_shape };
-                for (int o = 0; o < 4; o++) {
-                    if (voices[v].str_slot[o] >= 0 && (egs[o]->state == STATE_IDLE || (WaveType)(int)shapes[o] != WAVE_STRING))
-                        hds_string_release(&engine->strings, &voices[v].str_slot[o]);
-                }
-            }
 
             // Mono Legato glide randomization: each voice's own glide_time_multiplier (rerolled
             // per glide event in handle_note_on/off) scales the plain Glide Time knob, so
@@ -1383,10 +1378,13 @@ float render_audio_block(HdsSampleEngine *se, HdsEngineState *engine, SynthVoice
             // should fold into the knob-based pan below -- both are plain reads of a knob value
             // with no ordering dependency on anything between here and their old declaration
             // sites, so hoisting is safe.
-            WaveType vco1_shape_now = (WaveType)((int)prog->vco1_shape);
-            WaveType vco2_shape_now = (WaveType)((int)prog->vco2_shape);
-            WaveType vco3_shape_now = (WaveType)((int)prog->vco3_shape);
-            WaveType vco4_shape_now = (WaveType)((int)prog->vco4_shape);
+            // A shape number this build doesn't know (e.g. 10, the Plucked String oscillator that
+            // moved to its own project, GatorBass, in a patch saved before) plays as Saw -- the
+            // same thing the Play tab's Shape pill shows for it -- instead of silence.
+            WaveType vco1_shape_now = hds_known_shape(prog->vco1_shape);
+            WaveType vco2_shape_now = hds_known_shape(prog->vco2_shape);
+            WaveType vco3_shape_now = hds_known_shape(prog->vco3_shape);
+            WaveType vco4_shape_now = hds_known_shape(prog->vco4_shape);
             // WAVE_OFF: skip pan trig + render + mix for this oscillator entirely (phase advance
             // and envelope ticking stay unconditional -- see the WAVE_OFF decision's rationale).
             bool osc1_off = vco1_shape_now == WAVE_OFF, osc2_off = vco2_shape_now == WAVE_OFF;
@@ -1593,17 +1591,6 @@ float render_audio_block(HdsSampleEngine *se, HdsEngineState *engine, SynthVoice
                     depth = fmaxf(0.0f, depth);
                     modulator_sum += modulator_output[src] * depth;
                 }
-                if (shape_arr[osc] == WAVE_STRING) {
-                    const ADSR *str_eg[4] = { &voices[v].vco1_eg, &voices[v].vco2_eg, &voices[v].vco3_eg, &voices[v].vco4_eg };
-                    // Mute's live MIDI source (same -1/CC/128=aftertouch convention as mod_source_cc).
-                    int msrc = (int)prog->str[osc].mute_src;
-                    float mute_ext = 0.0f;
-                    if (midi_live && msrc >= 0 && msrc < 128) mute_ext = midi_live->cc[msrc];
-                    else if (midi_live && msrc == 128) mute_ext = midi_live->channel_pressure;
-                    osc_out[osc] = hds_string_render(&engine->strings, &voices[v].str_slot[osc], &voices[v].str_trigger[osc],
-                        &voices[v].str_legato[osc], &prog->str[osc], hz_arr[osc], modulator_sum, str_eg[osc]->state == STATE_RELEASE,
-                        voices[v].midi_velocity, mute_ext, voices[v].str_len_frac[osc], voices[v].str_gauge[osc], &osc_side_l[osc], &osc_side_r[osc]);
-                } else
                 osc_out[osc] = render_fm_oscillator(
                     se,
                     shape_arr[osc], own_phase_arr[osc], dt_arr[osc], phase_offset_arr[osc], modulator_sum,
@@ -1646,10 +1633,10 @@ float render_audio_block(HdsSampleEngine *se, HdsEngineState *engine, SynthVoice
             // oscillator naturally contributes exactly 0 here (its pan was never computed above,
             // staying 0.0f, and its osc_out/side stay 0.0f too since render was skipped). ---
             bool osc_uses_side[4] = {
-                shape_arr[0] == WAVE_UNISON_SAW || shape_arr[0] == WAVE_SAMPLE || shape_arr[0] == WAVE_STRING,
-                shape_arr[1] == WAVE_UNISON_SAW || shape_arr[1] == WAVE_SAMPLE || shape_arr[1] == WAVE_STRING,
-                shape_arr[2] == WAVE_UNISON_SAW || shape_arr[2] == WAVE_SAMPLE || shape_arr[2] == WAVE_STRING,
-                shape_arr[3] == WAVE_UNISON_SAW || shape_arr[3] == WAVE_SAMPLE || shape_arr[3] == WAVE_STRING,
+                shape_arr[0] == WAVE_UNISON_SAW || shape_arr[0] == WAVE_SAMPLE,
+                shape_arr[1] == WAVE_UNISON_SAW || shape_arr[1] == WAVE_SAMPLE,
+                shape_arr[2] == WAVE_UNISON_SAW || shape_arr[2] == WAVE_SAMPLE,
+                shape_arr[3] == WAVE_UNISON_SAW || shape_arr[3] == WAVE_SAMPLE,
             };
             float gain_audible_arr[4] = {
                 (prog->vco1_mute != 0.0f || prog->vco1_vol <= 0.0f) ? 0.0f : fmaxf(0.0f, fminf(1.0f, prog->vco1_vol - mix_bal + mod_vco1_amp)),

@@ -73,7 +73,7 @@ make test-golden  # same, but rewrite tests/golden.txt
 ```
 
 Run inside `nix-shell`: it pins every library the results depend on and provides Xvfb for the
-GUI test. `make test` runs ten programs from `tests/`:
+GUI test. `make test` runs nine programs from `tests/`:
 
 - `test_backend` — links `backend.o` directly: the JSON reader (valid documents, escapes, nesting,
   and rejection of malformed input), the Scala `.scl` tuning loader (cents, ratios, comments, CRLF;
@@ -87,10 +87,6 @@ GUI test. `make test` runs ten programs from `tests/`:
   zones play from their end, loop splices are crossfaded, a reloaded file is never read through a
   handle cached from before, and zone and SFZ loads never open a file
   on the audio thread (checked with a FIFO that blocks any open). Pass/fail checks only.
-- `test_string_model` — the Plucked String oscillator's model on its own: the fundamental within
-  1 cent from E1 to E7, decay time against the Decay setting, release damping, the harmonic-node
-  touch suppressing the fundamental, and every exciter finite and bounded with every control at its
-  minimum and maximum. Pass/fail checks only (the full-engine renders are in `test_clap_patches`).
 - `test_recording` — records WAV and WavPack through the recording engine and reads both back,
   checking every sample.
 - `test_clap_render` — plays notes through `hds.clap` (checks it sounds and then releases to
@@ -190,65 +186,6 @@ A few notable addresses:
   gain, which defaults to silent) — useful since a bus sums however many
   zones got assigned to it. The FX and Routing tabs' Source rows/combos
   already show/label Drum Bus sources correctly too.
-
-- `/hds/str/<osc 0-3>/<control>` (and `/hds/combi/<lane>/str/...`) — the
-  Plucked String oscillator (Shape 10). See [Plucked String](#plucked-string).
-
-## Plucked String
-
-Shape 10 turns an oscillator into a physically modelled string: a
-dual-polarization digital waveguide (`src/core/string_model.c`), excited by
-a pluck, plectrum, felt hammer, noise burst or bow, and heard through a
-pickup and a small resonant body. It follows the oscillator's pitch (Pitch,
-Fine, bend, glide, vibrato, microtuning), its Amp EG and Volume/Pan. Its
-controls appear when the shape is selected: Decay, Damping and Position in
-the oscillator's column, and all of them under **String Edit…**.
-
-| Control (`/hds/str/<osc>/…`) | Range | What it does |
-| --- | --- | --- |
-| Exciter (`exciter`) | 0-6 | Pluck (finger), Pick (plectrum + scrape), Hammer (nonlinear felt, velocity sets force), Noise (filtered burst), Bow (stick-slip friction while the key is held), Slap (thumb: a very short hard strike, a click, and the string rattling on the frets for ~60 ms), Pop (the string pulled out and released, snapping onto the frets) |
-| Hardness (`exc_hardness`) | 0-100 | Pluck/pick edge sharpness, hammer felt hardness and contact time, noise burst shortness |
-| Bright, Vel>Brt (`exc_bright`, `exc_vel_bright`) | 0-100 | Excitation brightness, and how much velocity adds to it |
-| Noise (`exc_noise`) | 0-100 | Finger/pick/hammer noise mixed into the excitation |
-| Position (`pluck_pos`) | 1-50 % | Where the string is plucked, struck or bowed (from the nut) |
-| Ext In (`exc_input`) | 0-100 | Whatever the FM algorithm routes into this oscillator, injected as continuous excitation (a resonator for the other oscillators) |
-| Pressure, Speed (`bow_pressure`, `bow_speed`) | 0-100 | Bow only |
-| Decay (`decay`) | 0.05-30 s | Time for the fundamental to fall 60 dB at middle C |
-| Damping (`damping`) | 0-100 | How much faster upper partials die than the fundamental |
-| Key Trk (`decay_keytrack`) | 0-100 | Higher notes decay faster (100: decay time halves per octave) |
-| Release (`release`) | 0.01-10 s | Decay time after note-off (a damper; never longer than Decay) |
-| Stiffness (`stiffness`) | 0-100 | Inharmonicity: upper partials stretched sharp like a stiff wire |
-| Tension (`nonlinear`) | 0-100 | Tension modulation: loud notes start sharp and settle as they decay |
-| Harmonic, Touch (`harmonic_node`, `harmonic_amt`) | Off, 1/2-1/9; 0-100 | A finger lightly touching the string at 1/N of its length (flageolet harmonics) |
-| Fret Buzz (`buzz`) | 0-100 | The string slapping a fret near the nut when it swings wide |
-| Type (`pickup_type`) | 0-1 | Displacement (an ideal point sensor) or Magnetic (velocity over the pole-piece width, through the coil/cable resonance -- an electric guitar or bass pickup) |
-| Pickup 1, Pickup 2, Blend (`pickup_pos`, `pickup2_pos`, `pickup_mix`) | 1-50 %; 0-100 | Where the two pickups sit (from the nut; 1-50 % covers both ends), and the blend between them |
-| Res Freq, Res (`pickup_res`, `pickup_q`) | 500-8000 Hz; 0-100 | Magnetic pickup's resonant peak and its height |
-| Set, String (`string_set`, `string_pick`) | Off, Bass 4, Bass 5, Guitar; Auto, 1-6 | Places each note on a real string and fret of that instrument (Off: one ideal string per note, as before). Auto plays it as low on the neck as possible; 1-6 (1 = lowest string) forces a string when the note reaches it. Higher frets move the (fixed) plucking hand and pickups relatively toward the middle of the shorter vibrating length, and thicker strings are stiffer and darker -- so the same note sounds warmer higher up a thicker string. One string plays one note: a new note on a string that is still sounding chokes it (Poly), while notes on different strings ring together |
-| String Type, Age (`string_type`, `string_age`) | Round, Half, Flat, Nylon; 0-100 | The string's material, applied on top of the other controls: flatwound and nylon lose their highs much faster, sustain less, are less stiff and attack softer; Age (new to dead) dulls and shortens any of them |
-| Legato, Tap (`legato_mode`, `legato_amt`) | Glide, Hammer, Re-pluck; 0-100 | What an overlapping note does in Mono legato. Glide: the usual portamento. Hammer: like a fretted string, the pitch changes at once with a fingertip tap (a hammer-on), and falling back to a still-held note is a pull-off (a small pluck) -- the string keeps ringing through both. Re-pluck: pitch changes at once and the string is plucked again. Tap sets the hammer-on/pull-off strength |
-| Mute, Mute Src (`mute`, `mute_src`) | 0-100; -1, 0-127, 128 | Palm mute: a damper resting near the bridge, damping highs first. Mute Src adds a live MIDI CC (or 128 = channel aftertouch) on top, so a pedal or the mod wheel chokes, half-mutes or opens notes while they sound, without clicks |
-| Body, Size (`body`, `body_size`) | 0-100 | Resonant body mix, and its size (larger = lower resonances) |
-| Detune, Coupling, Width (`pol_detune`, `pol_coupling`, `pol_width`) | 0-20 c; 0-100 | The second polarization: its tuning offset (beating), energy exchange with the first at the bridge, as a rate independent of pitch (two-stage decay, slow swells at high settings), and stereo spread |
-
-**A DI electric bass**, as a starting point: Exciter Pluck (Pick for a picked
-bass, Hammer plus some Fret Buzz for slap), Position 12-15 %, Decay 8-10 s,
-Damping 45, Release 0.05-0.1 s, Stiffness 25, Tension 20, Body 0,
-Polarization Detune 0.5 c and Width 0, Pickup Type Magnetic, Pickup 1 at 8 %
-(bridge) and Pickup 2 at 20-25 % (neck), Blend to taste, Res Freq about
-3 kHz. Mute 30-60 for a muted bass; set Mute Src to the mod wheel or a foot
-controller to play muting live. Put the Program in Mono with Legato on Hammer
-for bass lines with hammer-ons and pull-offs; String Type Flat for a vintage
-flatwound thump, Round for a modern bright tone. Set Bass 4 (or 5) so notes
-land on real strings (String to force one); Exciter Slap and Pop for slap
-bass, with Position around 25 % for the slap.
-
-The loop is tuned exactly: the delay of the loss and stiffness filters at the
-fundamental is measured and taken out, and the fractional part is corrected at
-the fundamental, so notes stay within a cent from E1 to E7 at any damping. The
-loss filter is designed per note from Decay and Damping, so decay times hold
-across the keyboard. Each sounding note borrows one of 64 string slots (the
-oldest is stolen if all are busy).
 
 A CLAP plugin instance runs its own embedded OSC server too (default
 `9010`/`9011`, incrementing per instance), so any OSC controller can drive
