@@ -378,6 +378,8 @@ typedef enum {
     STRING_EXC_HAMMER,     // felt hammer: nonlinear mass-spring contact, velocity sets force
     STRING_EXC_NOISE,      // filtered noise burst
     STRING_EXC_BOW,        // bow: stick-slip friction while the note is held
+    STRING_EXC_SLAP,       // thumb slap: a very short hard strike, the string rattling on the frets after
+    STRING_EXC_POP,        // finger pop: the string pulled far out and let go, snapping onto the frets
     STRING_EXC_COUNT
 } StringExciter;
 
@@ -421,7 +423,13 @@ typedef struct {
     float string_age;     // 0-100: new -> dead (duller, shorter)
     float legato_mode;    // StringLegato: what an overlapping Mono-legato note does to the string
     float legato_amt;     // 0-100: hammer-on tap / pull-off pluck strength
+    // Instrument strings (appended)
+    float string_set;     // StringSet: Off = a single ideal string per note (as before); otherwise
+                          //     each note is placed on a real string and fret of that instrument
+    float string_pick;    // 0 = Auto (lowest fret), 1-6 = play on that string (1 = lowest) when it reaches
 } StringModelParams;
+
+typedef enum { STRING_SET_OFF = 0, STRING_SET_BASS4, STRING_SET_BASS5, STRING_SET_GUITAR6, STRING_SET_COUNT } StringSet;
 
 typedef enum { STRING_TYPE_ROUND = 0, STRING_TYPE_HALF, STRING_TYPE_FLAT, STRING_TYPE_NYLON, STRING_TYPE_COUNT } StringType;
 typedef enum {
@@ -1227,7 +1235,11 @@ typedef struct {
     // none), and a pluck requested by note-on, carried out by the next render (see string_model.c).
     int str_slot[4];
     bool str_trigger[4];
-    int str_legato[4]; // pending Mono-legato event for the next render: 0 none, 1 hammer-on, 2 pull-off
+    int str_legato[4]; // pending event for the next render: 0 none, 1 hammer-on, 2 pull-off, 3 choke
+    // Where the note sits on the instrument (StringModelParams.string_set): which string (-1 when
+    // String Set is Off), its vibrating length as a fraction of the open string (1 = open, 0.5 =
+    // 12th fret), and its thickness (0 thinnest .. 1 thickest string of the set).
+    int str_string[4]; float str_len_frac[4]; float str_gauge[4];
 } SynthVoice;
 
 
@@ -2112,7 +2124,10 @@ typedef struct {
     float body_x1[STRING_BODY_MODES], body_x2[STRING_BODY_MODES], body_y1[STRING_BODY_MODES], body_y2[STRING_BODY_MODES];
     float dc_x1, dc_y1, dc_x1b, dc_y1b;
     float mute_cur, cache_mute;
-    int tap_t, tap_len; float tap_amp; // hammer-on fingertip tap in progress   // smoothed effective mute 0..1, and its value at the last redesign
+    int tap_t, tap_len; float tap_amp; // hammer-on fingertip tap in progress
+    float snap_env, snap_decay;   // slap/pop: fret rattle right after the hit (1 -> 0)
+    bool choked;                  // another note took this string: mute it out
+    float len_frac, gauge;        // where the note sits on the instrument (see SynthVoice.str_len_frac)   // smoothed effective mute 0..1, and its value at the last redesign
     float pk_prev[2][2];          // magnetic pickups: previous aperture displacement [pickup][pol]
     float pk_b0, pk_b1, pk_b2, pk_a1, pk_a2; // magnetic pickup resonance (2-pole lowpass)
     float pk_x1[2], pk_x2[2], pk_y1[2], pk_y2[2]; // its state, mono and side

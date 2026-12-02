@@ -1016,7 +1016,7 @@ static void hds_play_render_dropdown(cairo_t *cr, HdsClapPlayViewState *vs, doub
 // the oscillator column's three inline knobs and the full String Edit panel (render and hit-test
 // both read it, so they can't disagree). Units are the backend's own (see StringModelParams).
 // ---------------------------------------------------------------------------------------------
-typedef enum { HDS_STR_FMT_INT, HDS_STR_FMT_PCT, HDS_STR_FMT_SEC, HDS_STR_FMT_CENTS, HDS_STR_FMT_NODE, HDS_STR_FMT_HZ, HDS_STR_FMT_PICKUP, HDS_STR_FMT_SRC, HDS_STR_FMT_STRTYPE, HDS_STR_FMT_LEGATO } HdsStrFmt;
+typedef enum { HDS_STR_FMT_INT, HDS_STR_FMT_PCT, HDS_STR_FMT_SEC, HDS_STR_FMT_CENTS, HDS_STR_FMT_NODE, HDS_STR_FMT_HZ, HDS_STR_FMT_PICKUP, HDS_STR_FMT_SRC, HDS_STR_FMT_STRTYPE, HDS_STR_FMT_LEGATO, HDS_STR_FMT_SET, HDS_STR_FMT_PICK } HdsStrFmt;
 typedef struct { size_t off; const char *label; float lo, hi; HdsStrFmt fmt; } HdsStrKnob;
 #define HDS_STR_K(field, label, lo, hi, fmt) { offsetof(StringModelParams, field), label, lo, hi, fmt }
 
@@ -1033,8 +1033,9 @@ static const HdsStrGroup HDS_STR_GROUPS[] = {
     { "String", 6, { HDS_STR_K(decay, "Decay", 0.05f, 30, HDS_STR_FMT_SEC), HDS_STR_K(damping, "Damping", 0, 100, HDS_STR_FMT_INT),
                      HDS_STR_K(decay_keytrack, "Key Trk", 0, 100, HDS_STR_FMT_INT), HDS_STR_K(release, "Release", 0.01f, 10, HDS_STR_FMT_SEC),
                      HDS_STR_K(stiffness, "Stiffness", 0, 100, HDS_STR_FMT_INT), HDS_STR_K(nonlinear, "Tension", 0, 100, HDS_STR_FMT_INT) } },
-    { "Material & Legato", 4, { HDS_STR_K(string_type, "Type", 0, 3, HDS_STR_FMT_STRTYPE), HDS_STR_K(string_age, "Age", 0, 100, HDS_STR_FMT_INT),
-                                HDS_STR_K(legato_mode, "Legato", 0, 2, HDS_STR_FMT_LEGATO), HDS_STR_K(legato_amt, "Tap", 0, 100, HDS_STR_FMT_INT) } },
+    { "Strings & Legato", 6, { HDS_STR_K(string_set, "Set", 0, 3, HDS_STR_FMT_SET), HDS_STR_K(string_pick, "String", 0, 6, HDS_STR_FMT_PICK),
+                               HDS_STR_K(string_type, "Type", 0, 3, HDS_STR_FMT_STRTYPE), HDS_STR_K(string_age, "Age", 0, 100, HDS_STR_FMT_INT),
+                               HDS_STR_K(legato_mode, "Legato", 0, 2, HDS_STR_FMT_LEGATO), HDS_STR_K(legato_amt, "Tap", 0, 100, HDS_STR_FMT_INT) } },
     { "Touch", 3, { HDS_STR_K(harmonic_node, "Harmonic", 0, 9, HDS_STR_FMT_NODE), HDS_STR_K(harmonic_amt, "Touch", 0, 100, HDS_STR_FMT_INT),
                     HDS_STR_K(buzz, "Fret Buzz", 0, 100, HDS_STR_FMT_INT) } },
     { "Pickups", 6, { HDS_STR_K(pickup_type, "Type", 0, 1, HDS_STR_FMT_PICKUP), HDS_STR_K(pickup_pos, "Pickup 1", 1, 50, HDS_STR_FMT_PCT),
@@ -1046,7 +1047,7 @@ static const HdsStrGroup HDS_STR_GROUPS[] = {
                            HDS_STR_K(pol_width, "Width", 0, 100, HDS_STR_FMT_INT) } },
 };
 #define HDS_STR_GROUP_COUNT ((int)(sizeof HDS_STR_GROUPS / sizeof HDS_STR_GROUPS[0]))
-static const char *const HDS_STR_EXCITER_NAMES[STRING_EXC_COUNT] = { "Pluck", "Pick", "Hammer", "Noise", "Bow" };
+static const char *const HDS_STR_EXCITER_NAMES[STRING_EXC_COUNT] = { "Pluck", "Pick", "Hammer", "Noise", "Bow", "Slap", "Pop" };
 
 static float *hds_str_field(ProgramState *prog, int osc, const HdsStrKnob *k) {
     return (float *)((char *)&prog->str[osc] + k->off);
@@ -1061,6 +1062,8 @@ static void hds_str_value_text(const HdsStrKnob *k, float v, char *buf, size_t n
         case HDS_STR_FMT_HZ: if (v >= 1000.0f) snprintf(buf, n, "%.1fk", v / 1000.0f); else snprintf(buf, n, "%dHz", (int)(v + 0.5f)); break;
         case HDS_STR_FMT_STRTYPE: { static const char *const n4[] = { "Round", "Half", "Flat", "Nylon" }; int i = (int)lroundf(v); snprintf(buf, n, "%s", n4[i < 0 ? 0 : i > 3 ? 3 : i]); break; }
         case HDS_STR_FMT_LEGATO: { static const char *const n3[] = { "Glide", "Hammer", "Re-pluck" }; int i = (int)lroundf(v); snprintf(buf, n, "%s", n3[i < 0 ? 0 : i > 2 ? 2 : i]); break; }
+        case HDS_STR_FMT_SET: { static const char *const ns[] = { "Off", "Bass 4", "Bass 5", "Guitar" }; int i = (int)lroundf(v); snprintf(buf, n, "%s", ns[i < 0 ? 0 : i > 3 ? 3 : i]); break; }
+        case HDS_STR_FMT_PICK: { int i = (int)lroundf(v); if (i < 1) snprintf(buf, n, "Auto"); else snprintf(buf, n, "%d", i); break; }
         case HDS_STR_FMT_PICKUP: snprintf(buf, n, "%s", v >= 0.5f ? "Magnetic" : "Displace"); break;
         case HDS_STR_FMT_SRC: { // same -1/CC/128 convention (and names) as the LFO/filter MIDI sources
             int c = (int)lroundf(v);
@@ -1081,7 +1084,7 @@ static void hds_str_draw_knob(cairo_t *cr, ProgramState *prog, int osc, const Hd
 }
 
 // --- String Edit panel layout ---
-#define HDS_STR_PANEL_ROW_H 62.0
+#define HDS_STR_PANEL_ROW_H 54.0
 #define HDS_STR_PANEL_KNOB_DX 74.0
 #define HDS_STR_PANEL_KNOB_R 13.0
 #define HDS_STR_PANEL_LABEL_W 118.0
@@ -1095,14 +1098,14 @@ typedef struct {
 static void hds_str_panel_layout(double window_w, double window_h, HdsStrPanelLayout *L) {
     memset(L, 0, sizeof(*L));
     double w = fmin(window_w - 2.0 * HDS_PLAY_MARGIN, 640.0);
-    double h = 96.0 + HDS_STR_GROUP_COUNT * HDS_STR_PANEL_ROW_H;
+    double h = 104.0 + HDS_STR_GROUP_COUNT * HDS_STR_PANEL_ROW_H;
     if (h > window_h - 30.0) h = window_h - 30.0;
     L->panel = (HdsFxRect){HDS_PLAY_MARGIN, 26.0, w, h};
     L->close_btn = (HdsFxRect){L->panel.x + w - 70.0, L->panel.y + 8.0, 60.0, HDS_PLAY_PILL_H};
     for (int e = 0; e < STRING_EXC_COUNT; e++)
-        L->exciter_btn[e] = (HdsFxRect){L->panel.x + HDS_STR_PANEL_LABEL_W + e * 72.0, L->panel.y + 40.0, 68.0, HDS_PLAY_PILL_H};
+        L->exciter_btn[e] = (HdsFxRect){L->panel.x + HDS_STR_PANEL_LABEL_W + e * 70.0, L->panel.y + 40.0, 66.0, HDS_PLAY_PILL_H};
     L->knob_x0 = L->panel.x + HDS_STR_PANEL_LABEL_W + HDS_STR_PANEL_KNOB_DX / 2.0 - 4.0;
-    for (int g = 0; g < HDS_STR_GROUP_COUNT; g++) L->row_y[g] = L->panel.y + 100.0 + g * HDS_STR_PANEL_ROW_H;
+    for (int g = 0; g < HDS_STR_GROUP_COUNT; g++) L->row_y[g] = L->panel.y + 94.0 + g * HDS_STR_PANEL_ROW_H;
 }
 
 static void hds_str_render_panel(cairo_t *cr, HdsClapPlugin *p, int osc, double window_w, double window_h) {
@@ -1144,7 +1147,8 @@ static void hds_str_render_panel(cairo_t *cr, HdsClapPlugin *p, int osc, double 
             bool dim = group_dim || (K->off == offsetof(StringModelParams, harmonic_amt) && P->harmonic_node < 1.5f)
                 || ((K->off == offsetof(StringModelParams, pickup_res) || K->off == offsetof(StringModelParams, pickup_q)) && P->pickup_type < 0.5f)
                 || (K->off == offsetof(StringModelParams, pickup2_pos) && P->pickup_mix <= 0.0f)
-                || (K->off == offsetof(StringModelParams, legato_amt) && (int)lroundf(P->legato_mode) != STRING_LEGATO_HAMMER);
+                || (K->off == offsetof(StringModelParams, legato_amt) && (int)lroundf(P->legato_mode) != STRING_LEGATO_HAMMER)
+                || (K->off == offsetof(StringModelParams, string_pick) && P->string_set < 0.5f);
             hds_str_draw_knob(cr, prog, osc, K, L.knob_x0 + k * HDS_STR_PANEL_KNOB_DX, L.row_y[g], HDS_STR_PANEL_KNOB_R, dim);
         }
     }

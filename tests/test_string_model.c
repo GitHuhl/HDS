@@ -14,7 +14,7 @@ static void render(const StringModelParams *sp, double hz, int n, int release_at
     int slot = -1; bool trig = true;
     for (int i = 0; i < n; i++) {
         float l, r;
-        g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &g_leg, sp, (float)hz, 0.0f, i >= release_at, velocity, 0.0f, &l, &r);
+        g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &g_leg, sp, (float)hz, 0.0f, i >= release_at, velocity, 0.0f, 1.0f, -1.0f, &l, &r);
     }
     hds_string_release(&g_pool, &slot);
 }
@@ -93,11 +93,11 @@ int main(void) {
         StringModelParams sp; hds_string_default_params(&sp);
         sp.body = 0; sp.decay = 9; sp.pickup_type = 1; sp.pickup_mix = 50; sp.pickup_pos = 8; sp.pickup2_pos = 22;
         int slot = -1; bool trig = true;
-        for (int i = 0; i < N_MAX; i++) { float l, r; g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &g_leg, &sp, 55.0f, 0.0f, false, 100, 0.0f, &l, &r); }
+        for (int i = 0; i < N_MAX; i++) { float l, r; g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &g_leg, &sp, 55.0f, 0.0f, false, 100, 0.0f, 1.0f, -1.0f, &l, &r); }
         hds_string_release(&g_pool, &slot);
         double open_t60 = 60.0 / (20.0 * log10(rms(9600, 2400) / rms(72000, 2400)) / 1.3);
         sp.mute = 100; slot = -1; trig = true;
-        for (int i = 0; i < N_MAX; i++) { float l, r; g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &g_leg, &sp, 55.0f, 0.0f, false, 100, 0.0f, &l, &r); }
+        for (int i = 0; i < N_MAX; i++) { float l, r; g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &g_leg, &sp, 55.0f, 0.0f, false, 100, 0.0f, 1.0f, -1.0f, &l, &r); }
         hds_string_release(&g_pool, &slot);
         double muted_t60 = 60.0 / (20.0 * log10(rms(2400, 2400) / rms(9600, 2400)) / 0.15);
         test_check(muted_t60 < 0.5 && open_t60 > 5.0, "string_model/mute_decay", "T60 open %.2f s, Mute 100 %.3f s", open_t60, muted_t60);
@@ -107,7 +107,7 @@ int main(void) {
             slot = -1; trig = true; double mx = 0; float prev = 0;
             for (int i = 0; i < 72000; i++) {
                 float l, r, ext = (pass && ((i / 6000) & 1)) ? 1.0f : 0.0f;
-                float y = hds_string_render(&g_pool, &slot, &trig, &g_leg, &sp, 82.41f, 0.0f, false, 100, ext, &l, &r);
+                float y = hds_string_render(&g_pool, &slot, &trig, &g_leg, &sp, 82.41f, 0.0f, false, 100, ext, 1.0f, -1.0f, &l, &r);
                 if (i > 4800 && fabsf(y - prev) > mx) mx = fabsf(y - prev);
                 prev = y;
             }
@@ -146,13 +146,46 @@ int main(void) {
         for (int i = 0; i < N_MAX; i++) {
             float l, r; double hz = (i >= 24000 && i < 72000) ? 98.0 : 82.41;
             if (i == 24000) g_leg = 1; else if (i == 72000) g_leg = 2;
-            g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &g_leg, &sp, (float)hz, 0.0f, false, 100, 0.0f, &l, &r);
+            g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &g_leg, &sp, (float)hz, 0.0f, false, 100, 0.0f, 1.0f, -1.0f, &l, &r);
         }
         hds_string_release(&g_pool, &slot);
         double up = 1200.0 * log2(peak_freq(24480, 9600, 98.0) / 98.0), down = 1200.0 * log2(peak_freq(72480, 9600, 82.41) / 82.41);
         double before = rms(21600, 2400), after = rms(24240, 2400);
         test_check(fabs(up) < 5.0 && fabs(down) < 5.0 && after > 0.4 * before, "string_model/hammer_on",
                    "pitch after hammer-on %+.1f c, after pull-off %+.1f c; level %.3f -> %.3f", up, down, before, after);
+    }
+    // 5d. Slap and pop: a slap's first 40 ms are far brighter than a pluck's (click and fret
+    //     rattle) and the rattle has died away by 150 ms; both stay well inside the safety limit
+    //     through magnetic pickups.
+    {
+        double early[3], late[3]; float peak[3];
+        int exc[3] = { STRING_EXC_PLUCK, STRING_EXC_SLAP, STRING_EXC_POP };
+        for (int k = 0; k < 3; k++) {
+            StringModelParams sp; hds_string_default_params(&sp);
+            sp.body = 0; sp.decay = 9; sp.pickup_type = 1; sp.pickup_mix = 50; sp.pickup_pos = 8; sp.pickup2_pos = 22; sp.exciter = (float)exc[k];
+            render(&sp, 55.0, 48000, N_MAX, 110);
+            double lo = 0, hi = 0, lo2 = 0, hi2 = 0;
+            for (double f = 30; f < 500; f *= 1.05) { lo += mag_at(0, 1920, f); lo2 += mag_at(7200, 1920, f); }
+            for (double f = 2000; f < 8000; f *= 1.05) { hi += mag_at(0, 1920, f); hi2 += mag_at(7200, 1920, f); }
+            early[k] = hi / lo; late[k] = hi2 / lo2;
+            peak[k] = 0; for (int i = 0; i < 48000; i++) if (fabsf(g_buf[i]) > peak[k]) peak[k] = fabsf(g_buf[i]);
+        }
+        test_check(early[1] > 10.0 * early[0] && late[1] < early[1] * 0.2 && peak[1] < 2.5f && peak[2] < 2.5f, "string_model/slap_pop",
+                   "highs share: pluck %.4f, slap %.4f -> %.4f at 150 ms; peaks pluck %.2f slap %.2f pop %.2f", early[0], early[1], late[1], peak[0], peak[1], peak[2]);
+    }
+    // 5e. String choice: the same note (A2) played high up the thickest string of a 4-string bass
+    //     is darker than on the thinnest string near the nut (3rd harmonic well down).
+    {
+        StringModelParams sp; hds_string_default_params(&sp);
+        sp.body = 0; sp.decay = 9; sp.pickup_type = 1; sp.pickup_mix = 50; sp.pickup_pos = 8; sp.pickup2_pos = 22; sp.string_set = STRING_SET_BASS4;
+        double h3[2]; float lf[2] = { 0.891f, 0.375f }, gg[2] = { 0.0f, 1.0f };
+        for (int k = 0; k < 2; k++) {
+            int slot = -1; bool trig = true;
+            for (int i = 0; i < 48000; i++) { float l, r; g_buf[i] = hds_string_render(&g_pool, &slot, &trig, &g_leg, &sp, 110.0f, 0.0f, false, 100, 0.0f, lf[k], gg[k], &l, &r); }
+            hds_string_release(&g_pool, &slot);
+            h3[k] = 20.0 * log10(mag_at(4800, 9600, 330.0) / mag_at(4800, 9600, 110.0));
+        }
+        test_check(h3[1] < h3[0] - 10.0, "string_model/string_choice", "3rd harmonic vs fundamental: G string fret 2 %.1f dB, E string fret 17 %.1f dB", h3[0], h3[1]);
     }
     // 5. No built-in tremolo: at default settings the amplitude envelope (10 ms RMS, decay trend
     //    removed) never swings more than +-1.5 dB at any rate from 0.2 to 20 Hz, on any of four

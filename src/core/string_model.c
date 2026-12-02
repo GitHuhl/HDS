@@ -83,6 +83,20 @@ static inline void pol_push(HdsStringPol *P, int w, float half, float x, float d
     pol_add(P, w, half * (1.0f - x), -0.5f * d);
 }
 
+// A position along the string, from a control in % of the open string: plucking hand and pickups
+// stay where they are on the instrument, so on a fretted note (shorter vibrating length) they sit
+// relatively further from the bridge end -- the warmer, rounder sound of a note played high up a
+// thick string. Measured from the near end (positions mirror: 1-50 % covers the whole string).
+static inline float string_pos(const HdsStringVoice *s, float pct) {
+    return clampf(pct / 100.0f / fmaxf(s->len_frac, 0.25f), 0.01f, 0.5f);
+}
+
+// What a magnetic pickup at x sees: the displacement averaged over the pole pieces' width.
+static inline float pickup_aperture(const HdsStringPol *P, int w, float half, float x) {
+    const float ap = 0.02f; // pole-piece aperture, as a fraction of the string length
+    return 0.25f * pol_disp(P, w, half, x - ap) + 0.5f * pol_disp(P, w, half, x) + 0.25f * pol_disp(P, w, half, x + ap);
+}
+
 // --- Coefficients ---
 static void update_coeffs(HdsStringVoice *s, const StringModelParams *sp, float hz) {
     float f = clampf(hz, 16.0f, 7000.0f);
@@ -117,6 +131,7 @@ static void update_coeffs(HdsStringVoice *s, const StringModelParams *sp, float 
     float d = clamp01(sp->damping / 100.0f);
     d += (1.0f - d) * TYPE_DAMP[stype];
     d += (1.0f - d) * 0.5f * age;
+    if (s->gauge >= 0.0f) d += (1.0f - d) * 0.25f * s->gauge; // thicker strings lose their highs faster
     d += (1.0f - d) * 0.5f * s->rel_mix;
     float hi_ratio = 1.0f - 0.967f * powf(d, 0.8f);
     // Stiffness -> inharmonicity B (partial n sounds at n*f0*sqrt(1 + B n^2); a piano's bass
@@ -126,6 +141,9 @@ static void update_coeffs(HdsStringVoice *s, const StringModelParams *sp, float 
     float c = 0.0f;
     if (stiff > 0.005f) {
         float B = 0.01f * powf(stiff, 2.0f) * TYPE_STIFF[stype];
+        // On an instrument string: stiffness grows with thickness and, for the same string,
+        // with fretting (B scales with 1/length^2), capped for the very top of the neck.
+        if (s->gauge >= 0.0f) B *= fminf(6.0f, (0.5f + s->gauge) / (s->len_frac * s->len_frac));
         float w0 = 2.0f * (float)M_PI * f / (float)SAMPLE_RATE;
         int n_ref = 8;
         while (n_ref > 2 && (float)n_ref * w0 * sqrtf(1.0f + B * (float)(n_ref * n_ref)) > 0.85f * (float)M_PI) n_ref--;
@@ -287,9 +305,11 @@ static void excite(HdsStringPool *pool, HdsStringVoice *s, const StringModelPara
     float noise = clamp01(sp->exc_noise / 100.0f);
     float fc = 150.0f * exp2f(bright * 7.0f);
     s->exc_lp_a = expf(-2.0f * (float)M_PI * fminf(fc, 20000.0f) / (float)SAMPLE_RATE);
-    float x0 = clampf(sp->pluck_pos / 100.0f, 0.01f, 0.5f);
+    float x0 = string_pos(s, sp->pluck_pos);
 
     // Re-striking a ringing string: a finger, pick or hammer stops most of what was there first.
+    s->choked = false;
+    s->snap_env = 0.0f;
     if (!fresh && type != STRING_EXC_BOW) {
         for (int p = 0; p < 2; p++) for (int i = 0; i < STRING_LINE_LEN; i++) s->pol[p].line[i] *= 0.35f;
     }
@@ -324,6 +344,34 @@ static void excite(HdsStringPool *pool, HdsStringVoice *s, const StringModelPara
         case STRING_EXC_NOISE: {
             s->exc_len = (int)((float)SAMPLE_RATE * (0.002f + (1.0f - hard) * (1.0f - hard) * 0.08f));
             s->exc_amp = fminf(0.5f, (0.25f + 0.75f * s->vel01) * 14.0f / sqrtf((float)s->exc_len));
+            break;
+        }
+        case STRING_EXC_SLAP: {
+            // The thumb: a very short, hard strike (a stiff hammer with almost no contact time),
+            // a bright click, and the string slapping onto the frets for the first ~60 ms.
+            float contact = 6.0f + (1.0f - hard) * 18.0f;
+            contact = fminf(contact, fmaxf(3.0f, 0.3f * (float)s->pol[0].ni));
+            s->hammer_m_inv = 1.0f / contact;
+            s->hammer_k = 40.0f + hard * 60.0f;
+            s->hammer_vel = (0.3f + 0.7f * s->vel01) * 6.0f / contact;
+            s->hammer_pos = pol_disp(&s->pol[0], s->w, s->half_len, x0);
+            s->hammer_on = true;
+            s->exc_len = (int)(0.001f * (float)SAMPLE_RATE);
+            s->exc_amp = 0.12f + 0.25f * noise;
+            s->snap_env = 0.4f + 0.6f * s->vel01;
+            s->snap_decay = expf(-1.0f / (0.06f * (float)SAMPLE_RATE));
+            break;
+        }
+        case STRING_EXC_POP: {
+            // A finger hooks the string, pulls it well out and lets go: a big, sharp displacement
+            // that snaps the string back onto the frets (a longer, stronger rattle than a slap).
+            float amp = 0.35f + 0.35f * s->vel01;
+            add_pluck_shape(pool, s, 0, x0, amp, 0.3f);
+            if (s->pol2_on) add_pluck_shape(pool, s, 1, x0, amp * STRING_POL2_SHARE, 0.3f);
+            s->exc_len = (int)(0.0015f * (float)SAMPLE_RATE);
+            s->exc_amp = 0.08f + 0.2f * noise;
+            s->snap_env = 0.6f + 0.4f * s->vel01;
+            s->snap_decay = expf(-1.0f / (0.09f * (float)SAMPLE_RATE));
             break;
         }
         case STRING_EXC_BOW:
@@ -373,6 +421,15 @@ static inline void pol_buzz(HdsStringPol *P, int w, float half, float th) {
     else if (y < -th) pol_push(P, w, half, xb, -0.9f * (y + th));
 }
 
+// A shape written straight into the loop (a pluck, pick, pop or pull-off) appears in one sample;
+// a velocity-sensing pickup would hear that as one huge spike. Its previous reading is reset to
+// the new displacement, so it hears only the motion that follows.
+static void pickup_resync(HdsStringVoice *s, const StringModelParams *sp) {
+    float xps[2] = { string_pos(s, sp->pickup_pos), string_pos(s, sp->pickup2_pos) };
+    int w = s->w;
+    for (int k = 0; k < 2; k++) for (int p = 0; p < 2; p++) s->pk_prev[k][p] = pickup_aperture(&s->pol[p], w, s->half_len, xps[k]);
+}
+
 // Mono-legato hammer-on (1) / pull-off (2) on a sounding string. The pitch has already moved (the
 // voice's frequency was set straight to the new note, and the loop length crossfades). A hammer-on
 // is a fingertip landing on the fret: a short tap right by it that also takes a little energy out
@@ -389,11 +446,13 @@ static void legato_event(HdsStringPool *pool, HdsStringVoice *s, const StringMod
     } else {
         add_pluck_shape(pool, s, 0, 0.05f, 0.25f * amt, 2.0f);
         if (s->pol2_on) add_pluck_shape(pool, s, 1, 0.05f, 0.25f * amt * STRING_POL2_SHARE, 2.0f);
+        pickup_resync(s, sp);
     }
 }
 
 float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, int *legato, const StringModelParams *sp,
-                        float hz, float ext_in, bool released, int velocity, float mute_ext, float *out_l, float *out_r) {
+                        float hz, float ext_in, bool released, int velocity, float mute_ext,
+                        float len_frac, float gauge, float *out_l, float *out_r) {
     int idx = *slot_ref;
     if (idx >= 0 && (idx >= STRING_POOL_SIZE || pool->v[idx].owner != slot_ref)) { idx = -1; *slot_ref = -1; }
     if (*trigger) {
@@ -401,15 +460,19 @@ float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, int *
         bool fresh = idx < 0;
         if (fresh) idx = claim_slot(pool, slot_ref);
         HdsStringVoice *s = &pool->v[idx];
+        s->len_frac = len_frac; s->gauge = gauge;
         s->rel_mix = 0.0f;
         s->mute_cur = clamp01(sp->mute / 100.0f + mute_ext); // a note starts at the current mute, no glide in
         s->cache_valid = false;
         update_coeffs(s, sp, hz);
         s->ctl_count = STRING_CTL_INTERVAL;
         excite(pool, s, sp, velocity, fresh);
+        pickup_resync(s, sp);
     }
     if (idx < 0) { *legato = 0; if (out_l) *out_l = 0.0f; if (out_r) *out_r = 0.0f; return 0.0f; }
     HdsStringVoice *s = &pool->v[idx];
+    s->len_frac = len_frac; s->gauge = gauge; // a hammer-on moves the fret
+    if (*legato == 3) { *legato = 0; s->choked = true; } // another note took this string
     if (*legato) {
         int ev = *legato; *legato = 0;
         s->cache_valid = false; // the pitch jumped: redesign now, not up to 16 samples later
@@ -421,7 +484,8 @@ float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, int *
     s->rel_mix += ((released ? 1.0f : 0.0f) - s->rel_mix) * 0.002f;
     // Mute follows its knob plus its live MIDI source, smoothed over ~5 ms so a pedal or wheel
     // move never clicks.
-    s->mute_cur += (clamp01(sp->mute / 100.0f + mute_ext) - s->mute_cur) * 0.004f;
+    if (s->choked) s->mute_cur += (1.0f - s->mute_cur) * 0.02f; // the new note's finger stops it, fast
+    else s->mute_cur += (clamp01(sp->mute / 100.0f + mute_ext) - s->mute_cur) * 0.004f;
     if (--s->ctl_count <= 0) { update_coeffs(s, sp, hz); s->ctl_count = STRING_CTL_INTERVAL; }
 
     // 1. Bridge: both loops complete one more sample, then the polarizations exchange energy.
@@ -447,11 +511,15 @@ float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, int *
         float xh = 1.0f / (float)node;
         for (int p = 0; p < npol; p++) pol_damp_at(&s->pol[p], w, half, xh, 0.25f * hamt);
     }
+    // Fret buzz: the Fret Buzz control, plus the rattle right after a slap or pop (snap_env),
+    // whichever brings the fret closer.
     float buzz = clamp01(sp->buzz / 100.0f);
-    if (buzz > 0.0f) {
-        float th = 0.02f + (1.0f - buzz) * 0.3f;
-        for (int p = 0; p < npol; p++) pol_buzz(&s->pol[p], w, half, th);
+    float th = buzz > 0.0f ? 0.02f + (1.0f - buzz) * 0.3f : 1e9f;
+    if (s->snap_env > 0.002f) {
+        th = fminf(th, 0.03f + 0.4f * (1.0f - s->snap_env));
+        s->snap_env *= s->snap_decay;
     }
+    if (th < 1e8f) for (int p = 0; p < npol; p++) pol_buzz(&s->pol[p], w, half, th);
 
     // Palm mute: a soft damper resting on the string near the bridge, applied where it touches
     // (not by retuning the loss filter, so moving it never changes the loop length or clicks).
@@ -467,7 +535,7 @@ float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, int *
     }
 
     // 3. Excitation at the pluck/strike/bow point.
-    float x0 = clampf(sp->pluck_pos / 100.0f, 0.01f, 0.5f);
+    float x0 = string_pos(s, sp->pluck_pos);
     float e = 0.0f;
     if (s->exc_t < s->exc_len) {
         if (s->exc_t == 0) s->exc_env = 1.0f;
@@ -521,7 +589,7 @@ float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, int *
     // a real neck+bridge pair does.
     bool magnetic = sp->pickup_type >= 0.5f;
     float mix = clamp01(sp->pickup_mix / 100.0f);
-    float xps[2] = { clampf(sp->pickup_pos / 100.0f, 0.01f, 0.5f), clampf(sp->pickup2_pos / 100.0f, 0.01f, 0.5f) };
+    float xps[2] = { string_pos(s, sp->pickup_pos), string_pos(s, sp->pickup2_pos) };
     float pk[2] = { 0.0f, 0.0f }; // per polarization
     float vnorm = (float)SAMPLE_RATE / (2.0f * (float)M_PI * fmaxf(s->f0, 20.0f));
     for (int k = 0; k < 2; k++) {
@@ -530,9 +598,7 @@ float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, int *
         for (int p = 0; p < npol; p++) {
             float y;
             if (magnetic) {
-                const float ap = 0.02f; // pole-piece aperture, as a fraction of the string length
-                y = 0.25f * pol_disp(&s->pol[p], w, half, xps[k] - ap) + 0.5f * pol_disp(&s->pol[p], w, half, xps[k])
-                  + 0.25f * pol_disp(&s->pol[p], w, half, xps[k] + ap);
+                y = pickup_aperture(&s->pol[p], w, half, xps[k]);
                 float v = 0.38f * (y - s->pk_prev[k][p]) * vnorm; // 0.38: level-matched to the displacement pickup
                 s->pk_prev[k][p] = y;
                 y = v;
@@ -575,9 +641,10 @@ float hds_string_render(HdsStringPool *pool, int *slot_ref, bool *trigger, int *
     // A bowed string settles at an amplitude that grows with pitch; level it across the keyboard.
     if (s->exc_type == STRING_EXC_BOW) gain *= 0.3f * sqrtf(261.63f / fmaxf(s->f0, 20.0f));
     m_out *= gain; s_out *= gain;
-    // Safety: extreme settings (everything at maximum) can stack up; above 1.5 the output bends
-    // smoothly toward 2.5 instead of growing without bound. A normal pluck peaks well below 1.5.
-    if (fabsf(m_out) > 1.5f) { float ex = fabsf(m_out) - 1.5f; m_out = copysignf(1.5f + ex / (1.0f + ex), m_out); }
+    // Safety: extreme settings (everything at maximum) can stack up; above 3 the output bends
+    // smoothly toward 4 instead of growing without bound. Set high enough that a sharp attack
+    // through a magnetic pickup (peaks near 2.5) passes untouched.
+    if (fabsf(m_out) > 3.0f) { float ex = fabsf(m_out) - 3.0f; m_out = copysignf(3.0f + ex / (1.0f + ex), m_out); }
     if (out_l) *out_l = 0.70710678f * (m_out + s_out);
     if (out_r) *out_r = 0.70710678f * (m_out - s_out);
     return m_out;
@@ -598,4 +665,5 @@ void hds_string_default_params(StringModelParams *sp) {
     sp->mute = 0.0f; sp->mute_src = -1.0f;
     sp->string_type = (float)STRING_TYPE_ROUND; sp->string_age = 0.0f;
     sp->legato_mode = (float)STRING_LEGATO_HAMMER; sp->legato_amt = 50.0f;
+    sp->string_set = (float)STRING_SET_OFF; sp->string_pick = 0.0f;
 }

@@ -37,7 +37,7 @@ void init_voice(SynthVoice *voice) {
     voice->vco1_using_own_ampeg = false; voice->vco2_using_own_ampeg = false;
     voice->vco3_using_own_ampeg = false; voice->vco4_using_own_ampeg = false;
     voice->vco1_drum_bus = 0; voice->vco2_drum_bus = 0; voice->vco3_drum_bus = 0; voice->vco4_drum_bus = 0;
-    for (int o = 0; o < 4; o++) { voice->str_slot[o] = -1; voice->str_trigger[o] = false; voice->str_legato[o] = 0; }
+    for (int o = 0; o < 4; o++) { voice->str_slot[o] = -1; voice->str_trigger[o] = false; voice->str_legato[o] = 0; voice->str_string[o] = -1; voice->str_len_frac[o] = 1.0f; voice->str_gauge[o] = -1.0f; }
     for (int l = 0; l < LFO_COUNT; l++) {
         voice->lfo_phase[l] = 0.0f;
         voice->lfo_decim_counter[l] = 0;
@@ -125,6 +125,46 @@ static float hds_note_to_hz(const SynthSharedControls *knobs, int note) {
 // simultaneously-mono-mode Combi Programs never collide on voice 0 -- a direct generalization of
 // today's hardcoded "mono always uses voice 0", byte-identical when target_program is always 0
 // (Single Program/Sequencer modes).
+// --- Plucked String: placing notes on an instrument's strings (StringModelParams.string_set) ---
+// Open-string MIDI notes, lowest string first.
+static const int STRING_SET_OPEN[STRING_SET_COUNT][6] = {
+    { 0 },
+    { 28, 33, 38, 43 },          // 4-string bass E A D G
+    { 23, 28, 33, 38, 43 },      // 5-string bass B E A D G
+    { 40, 45, 50, 55, 59, 64 },  // 6-string guitar E A D G B E
+};
+static const int STRING_SET_COUNT_OF[STRING_SET_COUNT] = { 0, 4, 5, 6 };
+
+// Picks the string for `note`: the one asked for (string_pick 1..n) if the note is at or above its
+// open pitch, else the highest string whose open pitch is at or below the note (the lowest fret).
+// A note below the lowest open string uses that string, open. Sets voice->str_* for oscillator o.
+static void string_place(SynthVoice *voice, const StringModelParams *sp, int o, int note, int keep_string) {
+    int set = (int)(sp->string_set + 0.5f);
+    if (set <= STRING_SET_OFF || set >= STRING_SET_COUNT) { voice->str_string[o] = -1; voice->str_len_frac[o] = 1.0f; voice->str_gauge[o] = -1.0f; return; }
+    int n = STRING_SET_COUNT_OF[set];
+    const int *open = STRING_SET_OPEN[set];
+    int str = -1;
+    if (keep_string >= 0 && keep_string < n && note >= open[keep_string]) str = keep_string; // legato stays on its string
+    int pick = (int)(sp->string_pick + 0.5f);
+    if (str < 0 && pick >= 1 && pick <= n && note >= open[pick - 1]) str = pick - 1;
+    if (str < 0) { str = 0; for (int i = 0; i < n; i++) if (open[i] <= note) str = i; }
+    int fret = note - open[str]; if (fret < 0) fret = 0;
+    voice->str_string[o] = str;
+    voice->str_len_frac[o] = exp2f(-(float)fret / 12.0f);
+    voice->str_gauge[o] = (n > 1) ? 1.0f - (float)str / (float)(n - 1) : 0.5f;
+}
+
+// A new note on a string that is still sounding (another voice of the same Program, same
+// oscillator, same string) stops it -- one string plays one note.
+static void string_choke_others(SynthVoice voices[], int voice_limit, int slot, int program, int o) {
+    int str = voices[slot].str_string[o];
+    if (str < 0) return;
+    for (int v = 0; v < voice_limit; v++) {
+        if (v == slot || voices[v].program_index != program || voices[v].str_slot[o] < 0) continue;
+        if (voices[v].str_string[o] == str) voices[v].str_legato[o] = 3;
+    }
+}
+
 // Plucked String oscillators in Mono legato (see StringLegato): a fretted string doesn't glide, it
 // changes pitch at once, and a hammer-on/pull-off (event 1/2) or a re-pluck excites it. Glide
 // mode leaves everything to the ordinary portamento, as for every other shape.
@@ -136,6 +176,7 @@ static void string_legato_event(SynthVoice *voice, const ProgramState *prog, flo
         int mode = (int)(prog->str[o].legato_mode + 0.5f);
         if (mode == STRING_LEGATO_GLIDE) continue;
         *cur[o] = target_hz;
+        string_place(voice, &prog->str[o], o, voice->midi_note, voice->str_string[o]); // same string, new fret
         if (mode == STRING_LEGATO_HAMMER) voice->str_legato[o] = event;
         else voice->str_trigger[o] = true;
     }
@@ -261,7 +302,12 @@ void handle_note_on(HdsSampleEngine *se, SynthVoice voices[], SynthSharedControl
         // slot then; see string_model.c). Only on a fresh phrase -- a legato note glides.
         {
             float shapes[4] = { prog->vco1_shape, prog->vco2_shape, prog->vco3_shape, prog->vco4_shape };
-            for (int o = 0; o < 4; o++) voices[slot].str_trigger[o] = ((WaveType)(int)shapes[o] == WAVE_STRING);
+            for (int o = 0; o < 4; o++) {
+                voices[slot].str_trigger[o] = ((WaveType)(int)shapes[o] == WAVE_STRING);
+                if (!voices[slot].str_trigger[o]) continue;
+                string_place(&voices[slot], &prog->str[o], o, note, -1);
+                if (poly_mode_active) string_choke_others(voices, effective_voice_limit(knobs), slot, target_program, o);
+            }
         }
         for(int c=0; c<2; c++) { for(int f=0; f<5; f++) { voices[slot].f_low[c][f][0]=0.0f; voices[slot].f_low[c][f][1]=0.0f; voices[slot].f_band[c][f][0]=0.0f; voices[slot].f_band[c][f][1]=0.0f; } }
         for (int l = 0; l < LFO_COUNT; l++) {
