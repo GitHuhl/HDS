@@ -1703,6 +1703,15 @@ int main(int argc, char **argv) {
         // A latency change reopens BOTH streams (it's not tied to one device name), since
         // snd_pcm_set_params' latency target can only be applied at stream-open time.
         bool latency_changed = g_gui_ctx.knobs.audio_latency_ms != applied_audio_latency_ms;
+        // A Rate change: the engine follows it (g_hds_sample_rate; the FX bus rebuilds at the new rate
+        // on its next block) and both streams reopen at it, exactly like a latency change.
+        {
+            int want_rate = (int)g_gui_ctx.knobs.audio_sample_rate;
+            if (want_rate >= 8000 && want_rate <= 192000 && want_rate != g_hds_sample_rate) {
+                g_hds_sample_rate = want_rate;
+                latency_changed = true;
+            }
+        }
         // Defensive: an empty device name is never a real selection (unlike midi_device, which
         // has a genuine "auto" meaning for ""; see midi_client_should_autoconnect) -- it can only
         // mean a control packet arrived with this field not meaningfully set yet. Treat it as "no

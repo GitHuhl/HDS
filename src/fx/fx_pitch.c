@@ -44,7 +44,7 @@
 // The lags, window, hop and PSOLA delay scale with the sample rate (computed per state in
 // fx_hardtune_create(): 44, 686, 1400, 480 and 686 samples at 48 kHz); the arrays are sized for
 // FX_MAX_SAMPLE_RATE.
-#define FX_HARDTUNE_MAX_LAG ((int)((float)FX_MAX_SAMPLE_RATE / FX_HARDTUNE_ABS_MIN_HZ) + 1)
+#define FX_HARDTUNE_MAX_LAG (FX_MAX_SAMPLE_RATE / 70 + 1) // FX_MAX_SAMPLE_RATE / FX_HARDTUNE_ABS_MIN_HZ, as an integer constant
 #define FX_HARDTUNE_YIN_WINDOW (2 * FX_HARDTUNE_MAX_LAG + 28) // > max lag with real margin for the difference function's own overlap sum
 #define FX_HARDTUNE_BUF_SIZE 16384  // power of 2 (cheap masking); comfortably covers YIN_WINDOW + PSOLA's own read-behind depth
 #define FX_HARDTUNE_BUF_MASK (FX_HARDTUNE_BUF_SIZE - 1)

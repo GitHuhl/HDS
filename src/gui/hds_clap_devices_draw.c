@@ -30,6 +30,7 @@
 #define HDS_DEV_DROPDOWN_INPUT 3
 #define HDS_DEV_DROPDOWN_MIDI 4
 #define HDS_DEV_DROPDOWN_LATENCY 5
+#define HDS_DEV_DROPDOWN_RATE 6
 
 #define HDS_DEV_BLOCKSIZE_COUNT 6
 static const int HDS_DEV_BLOCKSIZE_VALUES[HDS_DEV_BLOCKSIZE_COUNT] = {32, 64, 128, 256, 512, 1024};
@@ -45,6 +46,15 @@ static const char *const HDS_DEV_LATENCY_LABELS[HDS_DEV_LATENCY_COUNT] = {
     "Ultra Snappy (5ms)", "Extra Snappy (10ms)", "Snappy (15ms)", "Normal (25ms)", "Safe (50ms)", "Extra Safe (100ms)",
 };
 static const float HDS_DEV_LATENCY_VALUES[HDS_DEV_LATENCY_COUNT] = {5.0f, 10.0f, 15.0f, 25.0f, 50.0f, 100.0f};
+
+// The engine's sample rate (audio_sample_rate): the main loop reopens the streams at the new rate,
+// the same way it does for a Latency change.
+#define HDS_DEV_RATE_COUNT 5
+static const int HDS_DEV_RATE_VALUES[HDS_DEV_RATE_COUNT] = {44100, 48000, 88200, 96000, 192000};
+static int hds_dev_rate_index(float hz) {
+    for (int i = 0; i < HDS_DEV_RATE_COUNT; i++) if ((float)HDS_DEV_RATE_VALUES[i] == hz) return i;
+    return 1; // 48 kHz
+}
 
 static int hds_dev_latency_index(float ms) {
     int best = 3; float best_d = 1e9f; // default to Normal (25ms) if nothing matches exactly
@@ -65,7 +75,7 @@ void hds_clap_devices_view_state_init(HdsClapDevicesViewState *vs) { memset(vs, 
 typedef struct {
     HdsFxRect polyphony_knob, blocksize_pill;
 #ifdef HDS_STANDALONE_GUI_ENABLED
-    HdsFxRect output_pill, input_pill, rescan_btn, midi_pill, latency_pill;
+    HdsFxRect output_pill, input_pill, rescan_btn, midi_pill, latency_pill, rate_pill;
 #endif
 } HdsDevicesLayout;
 
@@ -82,6 +92,7 @@ static void hds_clap_devices_compute_layout(HdsDevicesLayout *out) {
     out->midi_pill = (HdsFxRect){HDS_DEV_MARGIN + 60.0, midi_top, 220.0, 18.0};
     double lat_top = midi_top + 36.0;
     out->latency_pill = (HdsFxRect){HDS_DEV_MARGIN + 60.0, lat_top, 160.0, 18.0};
+    out->rate_pill = (HdsFxRect){HDS_DEV_MARGIN + 60.0, lat_top + 26.0, 160.0, 18.0};
 #endif
 }
 
@@ -220,6 +231,15 @@ void hds_clap_devices_render(cairo_t *cr, HdsClapPlugin *p, HdsClapDevicesViewSt
         hds_fx_left_text(cr, L.latency_pill.x + L.latency_pill.w + 8.0, L.latency_pill.y + L.latency_pill.h / 2 + 3.0,
                           "may glitch on some hardware -- try a smaller Block Size too");
     }
+
+    cairo_select_font_face(cr, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr, 9.5);
+    hds_fx_rgb(cr, 0.55, 0.55, 0.58);
+    hds_fx_left_text(cr, HDS_DEV_MARGIN, L.rate_pill.y + L.rate_pill.h / 2 + 3.0, "Rate:");
+    int rate_idx = hds_dev_rate_index(p->knobs.audio_sample_rate);
+    bool rate_dd_open = (vs->dropdown_kind == HDS_DEV_DROPDOWN_RATE);
+    char ratetxt[24]; snprintf(ratetxt, sizeof(ratetxt), "%.1f kHz", HDS_DEV_RATE_VALUES[rate_idx] / 1000.0);
+    hds_fx_draw_pill(cr, L.rate_pill.x, L.rate_pill.y, L.rate_pill.w, L.rate_pill.h, ratetxt, rate_dd_open, false);
 #endif
 
     // Whichever dropdown (if any) is open draws LAST, on top of everything else.
@@ -276,6 +296,30 @@ void hds_clap_devices_render(cairo_t *cr, HdsClapPlugin *p, HdsClapDevicesViewSt
             hds_fx_rgb(cr, i == lat_idx ? 0.92 : 0.78, i == lat_idx ? 0.95 : 0.78, i == lat_idx ? 0.92 : 0.81);
             hds_fx_left_text(cr, r.x + 5, r.y + r.h / 2 + 3.0, HDS_DEV_LATENCY_LABELS[i]);
         }
+    } else if (vs->dropdown_kind == HDS_DEV_DROPDOWN_RATE) {
+        int rate_idx = hds_dev_rate_index(p->knobs.audio_sample_rate);
+        double list_h = HDS_DEV_RATE_COUNT * 16.0;
+        double below_y = vs->dropdown_anchor.y + vs->dropdown_anchor.h + 2.0;
+        double y0 = (below_y + list_h > window_h) ? (vs->dropdown_anchor.y - list_h - 2.0) : below_y;
+        if (y0 < 0.0) y0 = 0.0;
+        HdsFxRect bg = {vs->dropdown_anchor.x, y0, 160.0, list_h};
+        hds_fx_rgb(cr, 0.13, 0.13, 0.16);
+        cairo_new_path(cr); cairo_rectangle(cr, bg.x, bg.y, bg.w, bg.h); cairo_fill(cr);
+        hds_fx_rgba(cr, 1, 1, 1, 0.25);
+        cairo_new_path(cr); cairo_set_line_width(cr, 1.0);
+        cairo_rectangle(cr, bg.x + 0.5, bg.y + 0.5, bg.w - 1, bg.h - 1); cairo_stroke(cr);
+        cairo_select_font_face(cr, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+        cairo_set_font_size(cr, 9.5);
+        for (int i = 0; i < HDS_DEV_RATE_COUNT; i++) {
+            HdsFxRect r = {bg.x, bg.y + i * 16.0, bg.w, 16.0};
+            if (i == rate_idx) {
+                hds_fx_rgb(cr, 0.22, 0.32, 0.36);
+                cairo_new_path(cr); cairo_rectangle(cr, r.x, r.y, r.w, r.h); cairo_fill(cr);
+            }
+            hds_fx_rgb(cr, i == rate_idx ? 0.92 : 0.78, i == rate_idx ? 0.95 : 0.78, i == rate_idx ? 0.92 : 0.81);
+            char opt[24]; snprintf(opt, sizeof(opt), "%.1f kHz", HDS_DEV_RATE_VALUES[i] / 1000.0);
+            hds_fx_left_text(cr, r.x + 5, r.y + r.h / 2 + 3.0, opt);
+        }
     }
 #endif
 }
@@ -328,6 +372,22 @@ bool hds_clap_devices_on_button_press(HdsClapPlugin *p, HdsClapDevicesViewState 
         vs->dropdown_kind = HDS_DEV_DROPDOWN_NONE;
         return true;
     }
+    if (vs->dropdown_kind == HDS_DEV_DROPDOWN_RATE) {
+        double list_h = HDS_DEV_RATE_COUNT * 16.0;
+        double below_y = vs->dropdown_anchor.y + vs->dropdown_anchor.h + 2.0;
+        double y0 = (below_y + list_h > window_h) ? (vs->dropdown_anchor.y - list_h - 2.0) : below_y;
+        if (y0 < 0.0) y0 = 0.0;
+        for (int i = 0; i < HDS_DEV_RATE_COUNT; i++) {
+            HdsFxRect r = {vs->dropdown_anchor.x, y0 + i * 16.0, 160.0, 16.0};
+            if (hds_play_rect_contains(&r, x, y)) {
+                if (button == 1) p->knobs.audio_sample_rate = (float)HDS_DEV_RATE_VALUES[i];
+                vs->dropdown_kind = HDS_DEV_DROPDOWN_NONE;
+                return true;
+            }
+        }
+        vs->dropdown_kind = HDS_DEV_DROPDOWN_NONE;
+        return true;
+    }
 #endif
 
     HdsDevicesLayout L;
@@ -363,6 +423,10 @@ bool hds_clap_devices_on_button_press(HdsClapPlugin *p, HdsClapDevicesViewState 
     }
     if (hds_play_rect_contains(&L.latency_pill, x, y)) {
         vs->dropdown_kind = HDS_DEV_DROPDOWN_LATENCY; vs->dropdown_anchor = L.latency_pill;
+        return true;
+    }
+    if (hds_play_rect_contains(&L.rate_pill, x, y)) {
+        vs->dropdown_kind = HDS_DEV_DROPDOWN_RATE; vs->dropdown_anchor = L.rate_pill;
         return true;
     }
 #endif
