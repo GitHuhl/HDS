@@ -104,12 +104,11 @@ typedef struct {
     uint32_t fpdL, fpdR;
 } FxCreamCoatState;
 
-void run_fx_creamcoat(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
-    FxCreamCoatState *st = (FxCreamCoatState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxCreamCoatState));
-        engine->state = st;
-        if (!st) return;
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_creamcoat_create(const FXSlotParams *params) {
+    (void)params;
+    FxCreamCoatState *st = calloc(1, sizeof(FxCreamCoatState));
+    if (!st) return NULL;
         st->countAL = st->countBL = st->countCL = st->countDL = 1;
         st->countEL = st->countFL = st->countGL = st->countHL = 1;
         st->countIL = st->countJL = st->countKL = st->countLL = 1;
@@ -126,7 +125,12 @@ void run_fx_creamcoat(FXSlotEngine *engine, const FXSlotParams *params, float *l
         st->bez_cycle = 1.0f;
         st->fpdL = (uint32_t)rand(); while (st->fpdL < 16386) st->fpdL = (uint32_t)rand();
         st->fpdR = (uint32_t)rand(); while (st->fpdR < 16386) st->fpdR = (uint32_t)rand();
-    }
+    return st;
+}
+
+void run_fx_creamcoat(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
+    FxCreamCoatState *st = (FxCreamCoatState *)engine->state;
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     float A = fmaxf(0.0f, fminf(1.0f, params->param[0])); // Select
     float B = fmaxf(0.0f, fminf(1.0f, params->param[1])); // Regen
@@ -431,15 +435,19 @@ static inline float density3_waveshape_sample(float x, float density) {
     return x * (1.0f - blend) + altered * blend;
 }
 
-void run_fx_density3(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
-    FxDensity3State *st = (FxDensity3State *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxDensity3State));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_density3_create(const FXSlotParams *params) {
+    (void)params;
+    FxDensity3State *st = calloc(1, sizeof(FxDensity3State));
+    if (!st) return NULL;
         st->fpdL = (uint32_t)rand(); while (st->fpdL < 16386) st->fpdL = (uint32_t)rand();
         st->fpdR = (uint32_t)rand(); while (st->fpdR < 16386) st->fpdR = (uint32_t)rand();
-    }
+    return st;
+}
+
+void run_fx_density3(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
+    FxDensity3State *st = (FxDensity3State *)engine->state;
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     // param[0] Density, param[1] Highpass, param[2] Output -- all 0..1 (see the FX_TYPE_DENSITY3
     // comment above for what each becomes internally).
@@ -515,15 +523,19 @@ typedef struct {
     uint32_t fpdL, fpdR;
 } FxPointyGuitarState;
 
-void run_fx_pointyguitar(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
-    FxPointyGuitarState *st = (FxPointyGuitarState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxPointyGuitarState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_pointyguitar_create(const FXSlotParams *params) {
+    (void)params;
+    FxPointyGuitarState *st = calloc(1, sizeof(FxPointyGuitarState));
+    if (!st) return NULL;
         st->fpdL = (uint32_t)rand(); while (st->fpdL < 16386) st->fpdL = (uint32_t)rand();
         st->fpdR = (uint32_t)rand(); while (st->fpdR < 16386) st->fpdR = (uint32_t)rand();
-    }
+    return st;
+}
+
+void run_fx_pointyguitar(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
+    FxPointyGuitarState *st = (FxPointyGuitarState *)engine->state;
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     // param[0..9] A-J, per this effect's own FX_TYPE_POINTYGUITAR comment above.
     float a = fmaxf(0.0f, fminf(1.0f, params->param[0])); // Drive
@@ -716,17 +728,21 @@ typedef struct {
     uint32_t fpdL, fpdR;
 } FxGuitarConditionerState;
 
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_guitarconditioner_create(const FXSlotParams *params) {
+    (void)params;
+    FxGuitarConditionerState *st = calloc(1, sizeof(FxGuitarConditionerState));
+    if (!st) return NULL;
+    st->fp_flip = true; // matches the original's own constructor default
+    st->fpdL = (uint32_t)rand(); while (st->fpdL < 16386) st->fpdL = (uint32_t)rand();
+    st->fpdR = (uint32_t)rand(); while (st->fpdR < 16386) st->fpdR = (uint32_t)rand();
+    return st;
+}
+
 void run_fx_guitarconditioner(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     (void)params; // no params -- see this effect's own FX_TYPE_GUITARCONDITIONER comment above
     FxGuitarConditionerState *st = (FxGuitarConditionerState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxGuitarConditionerState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-        st->fp_flip = true; // matches the original's own constructor default
-        st->fpdL = (uint32_t)rand(); while (st->fpdL < 16386) st->fpdL = (uint32_t)rand();
-        st->fpdR = (uint32_t)rand(); while (st->fpdR < 16386) st->fpdR = (uint32_t)rand();
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     float overallscale = (float)SAMPLE_RATE / 44100.0f;
     float iirTreble = 0.287496f / overallscale; // tight is -1
@@ -836,16 +852,20 @@ typedef struct {
     uint32_t fpdL, fpdR;
 } FxCabs2State;
 
-void run_fx_cabs2(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
-    FxCabs2State *st = (FxCabs2State *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxCabs2State));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_cabs2_create(const FXSlotParams *params) {
+    (void)params;
+    FxCabs2State *st = calloc(1, sizeof(FxCabs2State));
+    if (!st) return NULL;
         st->fpdL = (uint32_t)rand(); while (st->fpdL < 16386) st->fpdL = (uint32_t)rand();
         st->fpdR = (uint32_t)rand(); while (st->fpdR < 16386) st->fpdR = (uint32_t)rand();
         // hBypass/lBypass start false (calloc) -- matches the original's own constructor default.
-    }
+    return st;
+}
+
+void run_fx_cabs2(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
+    FxCabs2State *st = (FxCabs2State *)engine->state;
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     float a = fmaxf(0.0f, fminf(1.0f, params->param[0])); // Lowpass
     float b = fmaxf(0.0f, fminf(1.0f, params->param[1])); // Hipass

@@ -43,6 +43,7 @@ static void run_case(const char *name, int type, int variant, int slot_count, in
         float note = ((i / 4800) % 2) ? 60.0f + (float)(i / 9600) : -1.0f;
         g_hardtune_held_note = note; g_hardtune_bend_semitones = 0.5f; g_hardtune_modwheel = 0.3f;
         g_hardtune_channel_pressure = 0.2f; g_bcastdly_notes_held = note >= 0; g_bcastdly_sustain_held = false;
+        fx_engine_midi_from_globals(E, slot_count);
         for (int src = 0; src < 2; src++) {
             float l = in_l, r = in_r;
             process_fx_chain(P, E, slot_count, variant & 1, src, sc_l, sc_r, source_count, &l, &r, gr, dump, so_l, so_r);

@@ -64,6 +64,32 @@ void run_fx_hardtune(FXSlotEngine *engine, const FXSlotParams *params, float *l,
 void run_fx_fdnverb(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r);
 void run_fx_broadcastdelay(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r);
 void run_fx_dbx120x(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r);
+// State constructors: calloc + initialize one effect's state. Called by fx_state_create()
+// (fx_chain.c) on the main thread; run_fx_*() never allocates and passes audio through untouched
+// while its slot has no state.
+void *fx_ensemble_create(const FXSlotParams *params);
+void *fx_stereochorus_create(const FXSlotParams *params);
+void *fx_stereodoubler_create(const FXSlotParams *params);
+void *fx_tapedelay2_create(const FXSlotParams *params);
+void *fx_creamcoat_create(const FXSlotParams *params);
+void *fx_density3_create(const FXSlotParams *params);
+void *fx_pointyguitar_create(const FXSlotParams *params);
+void *fx_guitarconditioner_create(const FXSlotParams *params);
+void *fx_cabs2_create(const FXSlotParams *params);
+void *fx_fetcomp_create(const FXSlotParams *params);
+void *fx_dbx160_create(const FXSlotParams *params);
+void *fx_fairkid67_create(const FXSlotParams *params);
+void *fx_optocomp_create(const FXSlotParams *params);
+void *fx_eq3_create(const FXSlotParams *params);
+void *fx_ssl4k_create(const FXSlotParams *params);
+void *fx_multifilter_create(const FXSlotParams *params);
+void *fx_deesser_create(const FXSlotParams *params);
+void *fx_gate_create(const FXSlotParams *params);
+void *fx_limiter_create(const FXSlotParams *params);
+void *fx_peakmax_create(const FXSlotParams *params);
+void *fx_hardtune_create(const FXSlotParams *params);
+void *fx_dbx120x_create(const FXSlotParams *params);
+void *fx_fdnverb_create(const FXSlotParams *params);
 float fx_gate_gr_db(const void *state);
 float fx_limiter_gr_db(const void *state);
 float fx_fetcomp_gr_db(const void *state);
@@ -74,6 +100,7 @@ float fx_deesser_gr_db(const void *state);
 float fx_dbx160_gr_db(const void *state);
 float fx_broadcastdelay_dump_avail_sec(const void *state);
 #if HDS_NAM_ENABLED
+void *fx_nam_create(const FXSlotParams *params);
 void fx_nam_free(void *state);
 #endif
 

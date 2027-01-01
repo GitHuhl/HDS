@@ -152,13 +152,17 @@ typedef struct {
     bool initialized;
 } FxFdnverbState;
 
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_fdnverb_create(const FXSlotParams *params) {
+    (void)params;
+    FxFdnverbState *st = calloc(1, sizeof(FxFdnverbState));
+    if (!st) return NULL;
+    return st;
+}
+
 void run_fx_fdnverb(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxFdnverbState *st = (FxFdnverbState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxFdnverbState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (!st->initialized) {
         for (int i = 0; i < FX_FDNVERB_NUM_DELAYS; i++) st->fdn_lfo_phase[i] = FX_FDNVERB_LFO_PHASES[i];
         for (int i = 0; i < FX_FDNVERB_NUM_DIFFUSERS; i++) {

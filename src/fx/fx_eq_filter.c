@@ -31,13 +31,17 @@ static inline float fx_eq3_fraction_to_hz(float fraction) {
     return 20.0f * powf(1000.0f, fraction); // 20 * 1000^0 = 20Hz .. 20 * 1000^1 = 20000Hz
 }
 
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_eq3_create(const FXSlotParams *params) {
+    (void)params;
+    FxEq3State *st = calloc(1, sizeof(FxEq3State));
+    if (!st) return NULL;
+    return st;
+}
+
 void run_fx_eq3(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxEq3State *st = (FxEq3State *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxEq3State));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     EqBandParams bands[3];
     bands[0].freq = fx_eq3_fraction_to_hz(params->param[0]);
@@ -93,13 +97,17 @@ static void ssl4k_compute_hpf_coeffs(EqBiquadCoeffs *c, float freq_hz) {
     c->a2 = (1.0f - alpha) / a0;
 }
 
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_ssl4k_create(const FXSlotParams *params) {
+    (void)params;
+    FxSsl4kState *st = calloc(1, sizeof(FxSsl4kState));
+    if (!st) return NULL;
+    return st;
+}
+
 void run_fx_ssl4k(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxSsl4kState *st = (FxSsl4kState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxSsl4kState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     // Console (E/G) -- see fx_types.h's own comment: this selects the LMF/HMF top-of-range
     // (G sweeps noticeably higher on both, per its own reputation as the "extended range,
@@ -191,13 +199,17 @@ typedef struct {
     float onepole_z[2]; // [channel] -- only used when the Slope choice needs the odd-6dB extra stage
 } FxMultiFilterState;
 
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_multifilter_create(const FXSlotParams *params) {
+    (void)params;
+    FxMultiFilterState *st = calloc(1, sizeof(FxMultiFilterState));
+    if (!st) return NULL;
+    return st;
+}
+
 void run_fx_multifilter(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxMultiFilterState *st = (FxMultiFilterState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxMultiFilterState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     int filter_type = 1 + (int)(fmaxf(0.0f, fminf(1.0f, params->param[0])) * 3.0f + 0.5f); // 0..3 -> 1..4 (LP/HP/BP/Notch)
     if (filter_type < 1) filter_type = 1; else if (filter_type > 4) filter_type = 4;
@@ -246,13 +258,17 @@ typedef struct {
     float last_gr_db;
 } FxDeEsserState;
 
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_deesser_create(const FXSlotParams *params) {
+    (void)params;
+    FxDeEsserState *st = calloc(1, sizeof(FxDeEsserState));
+    if (!st) return NULL;
+    return st;
+}
+
 void run_fx_deesser(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxDeEsserState *st = (FxDeEsserState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxDeEsserState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (!st->initialized) { st->gain_smoothed = 1.0f; st->initialized = true; }
 
     // 1kHz * 16^fraction -> 1kHz..16kHz, log-mapped -- same style as fx_eq3_fraction_to_hz's own

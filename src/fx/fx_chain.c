@@ -23,115 +23,53 @@
 #include "fx/nam_bridge.h"
 #endif
 
+// --- HDS's own hosts' MIDI globals (moved here from fx_pitch.c). The effects no longer read them:
+// each host copies them into every slot with fx_engine_midi_from_globals() before running the bus.
+// -1 = no note currently held (MIDI Target Source mode then falls back to no correction, same as an
+// unvoiced input); else the current monophonic MIDI note number. Set by handle_note_on/
+// handle_note_off (via g_hardtune_note_stack, declared later where MonoNoteStack is defined --
+// these two plain floats live here instead, before run_fx_hardtune's own definition, since that
+// function needs them and is defined well before MonoNoteStack is).
+float g_hardtune_held_note = -1.0f;
+// Live pitch bend, in SEMITONES (already scaled by Program 0's own pb_range_up/pb_range_down, the
+// same convention render_audio_block's own per-Program pitch bend already uses -- see
+// dispatch_midi_event's own HDS_MIDI_PITCH_BEND branch). Applied by FX_TYPE_HARDTUNE as a final
+// multiplicative adjustment layered on top of its ALREADY-corrected pitch, unconditionally
+// (regardless of Target Source) -- see that effect's own comment for why it's never fed back into
+// detection or quantization.
+float g_hardtune_bend_semitones = 0.0f;
+// Mod Wheel (CC1) and channel aftertouch, mirrored from MidiLiveState purely so FX_TYPE_HARDTUNE's
+// own Vibrato Depth can be scaled by a live controller (same "gate an LFO depth with the mod
+// wheel" idea as PackLfoParams.mod_source_cc, but this global effect has no MidiLiveState of its
+// own to read -- same reason g_hardtune_bend_semitones/g_hardtune_held_note are globals instead).
+// Updated by dispatch_midi_event's HDS_MIDI_CC/HDS_MIDI_CHANNEL_PRESSURE branches, right alongside
+// their canonical MidiLiveState update.
+float g_hardtune_modwheel = 0.0f;
+float g_hardtune_channel_pressure = 0.0f;
+
+static const FxMidiInputs fx_midi_idle = { -1.0f, 0.0f, 0.0f, 0.0f };
+
 void reset_fx_engine(FXSlotEngine *engine, int slot_count) {
-    for (int s = 0; s < slot_count; s++) { engine[s].active_type = FX_TYPE_OFF; engine[s].state = NULL; }
+    for (int s = 0; s < slot_count; s++) {
+        engine[s].active_type = FX_TYPE_OFF; engine[s].state = NULL; engine[s].midi = fx_midi_idle;
+    }
 }
 
-// Reads an entire WAV file into a newly malloc'd interleaved float buffer. Moved here (from
-// sequencer.c, its original home) because it now has TWO independent callers that don't share a
-// translation unit: sequencer.c's own audio lanes (standalone-only, via hds_standalone.c) and
-// FX_TYPE_NAM's cab IR loader just below (needed in every translation unit that runs the FX bus at
-// all, including both CLAP plugins) -- fx_chain.c is the one file already #include'd by all three
-// (backend.c, hence hds_standalone.c and clap_plugin.c, plus hds_fx_plugin.c directly), so this is
-// where a function two of them need independently of each other has to live. Deliberately OUTSIDE
-// the `#if HDS_NAM_ENABLED` guard just below -- sequencer.c's own use of it has nothing to do with
-// NAM at all, so it must stay available even in a hypothetical build with NAM compiled out.
-// Deliberately separate from load_sample_slot() (which only caches a short pre-roll and hands the
-// rest to on-demand disk streaming) -- an audio lane's whole clip lives in RAM at once, so this is
-// a plain one-shot full-file decode. Keeps every channel present in the file (unlike the sampler's
-// mono/stereo-only pre-roll) since the caller, not this loader, should decide how to handle >2
-// channels. Returns NULL on any failure (out_frames/out_channels/out_sample_rate left at 0).
-float *seq_audio_load_wav_from_disk(const char *path, int *out_frames, int *out_channels, int *out_sample_rate) {
-    *out_frames = 0; *out_channels = 0; *out_sample_rate = 0;
-    FILE *f = fopen(path, "rb");
-    if (!f) { fprintf(stderr, "[seq-audio] failed to open '%s': %s\n", path, strerror(errno)); return NULL; }
+void fx_engine_set_midi(FXSlotEngine *engine, int slot_count, const FxMidiInputs *midi) {
+    for (int s = 0; s < slot_count; s++) engine[s].midi = *midi;
+}
 
-    char chunk_id[4];
-    fseek(f, 12, SEEK_SET);
-    if (fread(chunk_id, 1, 4, f) != 4) { fclose(f); return NULL; }
-    while (strncmp(chunk_id, "fmt ", 4) != 0) {
-        unsigned int chunk_size;
-        if (fread(&chunk_size, 4, 1, f) != 1) { fclose(f); return NULL; }
-        fseek(f, chunk_size, SEEK_CUR);
-        if (fread(chunk_id, 1, 4, f) != 4) { fclose(f); return NULL; }
-    }
-
-    unsigned int subchunk1_size; unsigned short audio_format, num_channels;
-    unsigned int sample_rate, byte_rate; unsigned short block_align, bits_per_sample;
-    if (fread(&subchunk1_size, 4, 1, f) != 1) { fclose(f); return NULL; }
-    if (fread(&audio_format, 2, 1, f) != 1) { fclose(f); return NULL; }
-    if (fread(&num_channels, 2, 1, f) != 1) { fclose(f); return NULL; }
-    if (fread(&sample_rate, 4, 1, f) != 1) { fclose(f); return NULL; }
-    if (fread(&byte_rate, 4, 1, f) != 1) { fclose(f); return NULL; }
-    if (fread(&block_align, 2, 1, f) != 1) { fclose(f); return NULL; }
-    if (fread(&bits_per_sample, 2, 1, f) != 1) { fclose(f); return NULL; }
-    (void)byte_rate; (void)block_align;
-
-    if (audio_format != 1 && audio_format != 3) {
-        fprintf(stderr, "[seq-audio] '%s': unsupported WAV format tag %u (need 1=PCM or 3=float)\n", path, audio_format);
-        fclose(f); return NULL;
-    }
-    if (audio_format == 1 && bits_per_sample != 16 && bits_per_sample != 24 && bits_per_sample != 32) {
-        fprintf(stderr, "[seq-audio] '%s': unsupported %u-bit PCM\n", path, bits_per_sample);
-        fclose(f); return NULL;
-    }
-    if (audio_format == 3 && bits_per_sample != 32) {
-        fprintf(stderr, "[seq-audio] '%s': float WAV must be 32-bit\n", path);
-        fclose(f); return NULL;
-    }
-    if (num_channels == 0) { fclose(f); return NULL; }
-    if (subchunk1_size > 16) fseek(f, subchunk1_size - 16, SEEK_CUR);
-
-    if (fread(chunk_id, 1, 4, f) != 4) { fclose(f); return NULL; }
-    while (strncmp(chunk_id, "data", 4) != 0) {
-        unsigned int chunk_size;
-        if (fread(&chunk_size, 4, 1, f) != 1) { fclose(f); return NULL; }
-        fseek(f, chunk_size, SEEK_CUR);
-        if (fread(chunk_id, 1, 4, f) != 4) { fclose(f); return NULL; }
-    }
-    unsigned int data_size;
-    if (fread(&data_size, 4, 1, f) != 1) { fclose(f); return NULL; }
-
-    int bytes_per_sample = bits_per_sample / 8;
-    unsigned int total_frames = data_size / (unsigned int)(num_channels * bytes_per_sample);
-    if (total_frames == 0) { fclose(f); return NULL; }
-
-    float *pcm = malloc((size_t)total_frames * num_channels * sizeof(float));
-    if (!pcm) { fprintf(stderr, "[seq-audio] '%s': out of memory (%u frames x %u ch)\n", path, total_frames, num_channels); fclose(f); return NULL; }
-
-    for (unsigned int i = 0; i < total_frames * num_channels; i++) {
-        float sample = 0.0f;
-        bool ok = true;
-        if (audio_format == 1) {
-            if (bits_per_sample == 16) {
-                short raw16;
-                if (fread(&raw16, 2, 1, f) != 1) ok = false; else sample = (float)raw16 / 32768.0f;
-            } else if (bits_per_sample == 24) {
-                unsigned char b24[3];
-                if (fread(b24, 1, 3, f) != 3) ok = false;
-                else { int v = (b24[0] << 8) | (b24[1] << 16) | (b24[2] << 24); sample = (float)v / 2147483648.0f; }
-            } else {
-                int raw32;
-                if (fread(&raw32, 4, 1, f) != 1) ok = false; else sample = (float)raw32 / 2147483648.0f;
-            }
-        } else {
-            if (fread(&sample, 4, 1, f) != 1) ok = false;
-        }
-        if (!ok) { fprintf(stderr, "[seq-audio] '%s': truncated read at sample %u\n", path, i); free(pcm); fclose(f); return NULL; }
-        pcm[i] = sample;
-    }
-    fclose(f);
-    *out_frames = (int)total_frames;
-    *out_channels = (int)num_channels;
-    *out_sample_rate = (int)sample_rate;
-    return pcm;
+void fx_engine_midi_from_globals(FXSlotEngine *engine, int slot_count) {
+    const FxMidiInputs m = { g_hardtune_held_note, g_hardtune_bend_semitones,
+                             g_hardtune_modwheel, g_hardtune_channel_pressure };
+    fx_engine_set_midi(engine, slot_count, &m);
 }
 
 // Runs the FX_SLOT_COUNT-slot FX bus in place on one stereo sample. Called once per sample
 // (not per voice) on the fully summed mix -- see render_audio_block, where this sits after all
 // voices (and the external input) have been added together, and before master_volume is
 // applied. Ported effects land as new cases in the inner switch; each one reads/writes its own
-// fx_engine[s].state (lazily allocating it on first call after a type change) and is
+// fx_engine[s].state (created by fx_state_create() at the type change in sync_fx_engine_types()) and is
 // responsible for freeing it if it allocated anything, via a matching branch in the "type
 // changed" block below. Until effects are ported in, every fx_type other than Off is unreached
 // and simply passes the dry signal through unchanged, same as Off.
@@ -188,20 +126,57 @@ float *seq_audio_load_wav_from_disk(const char *path, int *out_frames, int *out_
 // this must be called at least once after any fx_type change and before that slot is dispatched --
 // render_audio_block satisfies this once per block; a test or other direct caller driving
 // process_fx_chain() outside render_audio_block must call this itself first.
+void *fx_state_create(int type, const FXSlotParams *params) {
+    switch (type) {
+        case FX_TYPE_ENSEMBLE: return fx_ensemble_create(params);
+        case FX_TYPE_STEREOCHORUS: return fx_stereochorus_create(params);
+        case FX_TYPE_STEREODOUBLER: return fx_stereodoubler_create(params);
+        case FX_TYPE_TAPEDELAY2: return fx_tapedelay2_create(params);
+        case FX_TYPE_CREAMCOAT: return fx_creamcoat_create(params);
+        case FX_TYPE_DENSITY3: return fx_density3_create(params);
+        case FX_TYPE_POINTYGUITAR: return fx_pointyguitar_create(params);
+        case FX_TYPE_GUITARCONDITIONER: return fx_guitarconditioner_create(params);
+        case FX_TYPE_CABS2: return fx_cabs2_create(params);
+        case FX_TYPE_FETCOMP: return fx_fetcomp_create(params);
+        case FX_TYPE_DBX160: return fx_dbx160_create(params);
+        case FX_TYPE_FAIRKID67: return fx_fairkid67_create(params);
+        case FX_TYPE_OPTOCOMP: return fx_optocomp_create(params);
+        case FX_TYPE_EQ3: return fx_eq3_create(params);
+        case FX_TYPE_SSL4K: return fx_ssl4k_create(params);
+        case FX_TYPE_MULTIFILTER: return fx_multifilter_create(params);
+        case FX_TYPE_DEESSER: return fx_deesser_create(params);
+        case FX_TYPE_GATE: return fx_gate_create(params);
+        case FX_TYPE_LIMITER: return fx_limiter_create(params);
+        case FX_TYPE_PEAKMAX: return fx_peakmax_create(params);
+        case FX_TYPE_HARDTUNE: return fx_hardtune_create(params);
+        case FX_TYPE_DBX120X: return fx_dbx120x_create(params);
+        case FX_TYPE_FDNVERB: return fx_fdnverb_create(params);
+#if HDS_NAM_ENABLED
+        case FX_TYPE_NAM: return fx_nam_create(params);
+#endif
+        default: return NULL;
+    }
+}
+
+void fx_state_destroy(int type, void *state) {
+    if (!state) return;
+    // FX_TYPE_NAM's state owns real C++ objects (via the bridge) that a bare free() would
+    // leak rather than destroy -- see fx_nam_free_state()'s own comment. Every other
+    // effect's state is plain data, safe for the generic free() below.
+#if HDS_NAM_ENABLED
+    if (type == FX_TYPE_NAM) fx_nam_free(state);
+#else
+    (void)type;
+#endif
+    free(state);
+}
+
 void sync_fx_engine_types(const FXSlotParams *fx_params, FXSlotEngine *fx_engine, int slot_count) {
     for (int s = 0; s < slot_count; s++) {
         int type = (int)fx_params[s].fx_type;
         if (type != fx_engine[s].active_type) {
-            // FX_TYPE_NAM's state owns real C++ objects (via the bridge) that a bare free() would
-            // leak rather than destroy -- see fx_nam_free_state()'s own comment. Every other
-            // effect's state is plain data, safe for the generic free() below exactly as before.
-#if HDS_NAM_ENABLED
-            if (fx_engine[s].active_type == FX_TYPE_NAM && fx_engine[s].state) {
-                fx_nam_free(fx_engine[s].state);
-            }
-#endif
-            free(fx_engine[s].state);
-            fx_engine[s].state = NULL;
+            fx_state_destroy(fx_engine[s].active_type, fx_engine[s].state);
+            fx_engine[s].state = fx_state_create(type, &fx_params[s]);
             fx_engine[s].active_type = type;
         }
     }

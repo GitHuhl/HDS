@@ -744,14 +744,24 @@ typedef struct {
     char nam_ir_path[SAMPLE_PATH_LEN];
 } FXSlotParams;
 
+// MIDI-derived inputs an effect reads (FX_TYPE_HARDTUNE's MIDI target, pitch bend and vibrato
+// controllers). Per slot, so two hosts or two buses never share one; set with fx_engine_set_midi().
+typedef struct {
+    float held_note;        // last-note-priority held note, -1 when none
+    float bend_semitones;
+    float modwheel;         // 0..1
+    float channel_pressure; // 0..1
+} FxMidiInputs;
+
 // Persistent per-slot engine state for the FX bus -- deliberately kept OUT of the wire struct
 // (SynthSharedControls only carries each slot's user-facing params). `state` is an opaque
-// pointer each effect owns entirely: allocated on first use and freed whenever the slot's type
-// changes, so a ported effect can size/shape its own private buffers (e.g. a delay line) freely
+// pointer each effect owns entirely: allocated by fx_state_create() when the slot's type changes
+// (never while processing) and freed by fx_state_destroy(), so a ported effect can size/shape its own private buffers (e.g. a delay line) freely
 // without anything here needing to know what they look like.
 typedef struct {
     int active_type;
     void *state;
+    FxMidiInputs midi;
 } FXSlotEngine;
 
 

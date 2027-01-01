@@ -36,13 +36,17 @@ typedef struct {
                         // read back by process_fx_chain() for the /hds/status/fx_gr/<slot> meter.
 } FxGateState;
 
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_gate_create(const FXSlotParams *params) {
+    (void)params;
+    FxGateState *st = calloc(1, sizeof(FxGateState));
+    if (!st) return NULL;
+    return st;
+}
+
 void run_fx_gate(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxGateState *st = (FxGateState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxGateState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (!st->initialized) { st->gain = 1.0f; st->gate_open = true; st->initialized = true; } // open by default, not closed
 
     float threshold_db = -60.0f + fmaxf(0.0f, fminf(1.0f, params->param[0])) * 60.0f;
@@ -104,13 +108,17 @@ typedef struct {
     float last_gr_db; // -20*log10(gain), clamped >=0 -- see FxGateState.last_gr_db's own comment.
 } FxLimiterState;
 
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_limiter_create(const FXSlotParams *params) {
+    (void)params;
+    FxLimiterState *st = calloc(1, sizeof(FxLimiterState));
+    if (!st) return NULL;
+    return st;
+}
+
 void run_fx_limiter(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxLimiterState *st = (FxLimiterState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxLimiterState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (!st->initialized) { st->gain = 1.0f; st->initialized = true; }
 
     float ceiling_db = -20.0f + fmaxf(0.0f, fminf(1.0f, params->param[0])) * 20.0f;
@@ -478,14 +486,18 @@ static void fx_peakmax_activate(FxPeakMaxState *st) {
     st->initialized = true;
 }
 
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_peakmax_create(const FXSlotParams *params) {
+    (void)params;
+    FxPeakMaxState *st = calloc(1, sizeof(FxPeakMaxState));
+    if (!st) return NULL;
+        fx_peakmax_activate(st);
+    return st;
+}
+
 void run_fx_peakmax(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxPeakMaxState *st = (FxPeakMaxState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxPeakMaxState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-        fx_peakmax_activate(st);
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     const float threshold_db = -30.0f + fmaxf(0.0f, fminf(1.0f, params->param[0])) * 30.0f; // -30..0dB
     const float ceiling_db = -30.0f + fmaxf(0.0f, fminf(1.0f, params->param[1])) * 30.0f;   // -30..0dB

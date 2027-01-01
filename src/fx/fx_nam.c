@@ -225,13 +225,17 @@ static inline float fx_nam_convolve_tap(float *restrict hist, int taps, int *pos
     return acc;
 }
 
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_nam_create(const FXSlotParams *params) {
+    (void)params;
+    FxNamState *st = calloc(1, sizeof(FxNamState));
+    if (!st) return NULL;
+    return st;
+}
+
 void run_fx_nam(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxNamState *st = (FxNamState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxNamState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     // param[0]/param[1] arrive as the same 0.0-1.0 fraction every other effect's param[] uses
     // (see FX_SLOT_PARAM_COUNT's own comment and e.g. Cabs2/Density3 above) -- this effect's own
