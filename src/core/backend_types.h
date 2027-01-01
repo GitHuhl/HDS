@@ -746,6 +746,9 @@ typedef struct {
     // marginal overruns (a block that only sometimes takes a little too long) at the cost of
     // added latency. See the Audio tab's Latency control.
     float audio_latency_ms;
+    // The engine's sample rate, Hz (standalone: the Audio tab's Rate; the main loop applies a change
+    // by reopening the streams at it and setting g_hds_sample_rate). CLAP hosts set the rate in activate().
+    float audio_sample_rate;
 
     // Live polyphony ceiling: how many voices are allowed to be simultaneously ACTIVE, clamped
     // into [1, MAX_VOICES] by effective_voice_limit(). MAX_VOICES itself is just the hard array

@@ -880,6 +880,7 @@ static const OscParamEntry OSC_PARAMS[] = {
     OSC_PSCALAR_AT("/hds/combi/6/sustain/polarity", sustain_pedal_polarity, 6),
     OSC_PSCALAR_AT("/hds/combi/7/sustain/polarity", sustain_pedal_polarity, 7),
     OSC_SCALAR("/hds/audio/latency_ms", audio_latency_ms),
+    OSC_SCALAR("/hds/audio/sample_rate", audio_sample_rate),
     OSC_SCALAR("/hds/audio/polyphony", active_voice_limit),
     OSC_SCALAR("/hds/audio/block_size", block_size_frames),
 

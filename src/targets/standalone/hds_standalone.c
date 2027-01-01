@@ -1354,6 +1354,12 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--output-device") == 0 && i + 1 < argc) cli_output_device = argv[++i];
         else if (strcmp(argv[i], "--input-device") == 0 && i + 1 < argc) cli_input_device = argv[++i];
         else if (strcmp(argv[i], "--backend") == 0 && i + 1 < argc) cli_backend = argv[++i];
+        else if (strcmp(argv[i], "--sample-rate") == 0 && i + 1 < argc) {
+            // The engine's rate (default 48000). Set before any device opens or any audio runs.
+            int sr = atoi(argv[++i]);
+            if (sr < 8000 || sr > 192000) { fprintf(stderr, "--sample-rate: %d Hz is outside 8000-192000\n", sr); return 1; }
+            g_hds_sample_rate = sr;
+        }
         else if (strcmp(argv[i], "--pipewire-force-quantum") == 0) g_pipewire_force_quantum = true;
         else if (strcmp(argv[i], "--sfz-vco1") == 0 && i + 1 < argc) cli_sfz_path[0] = argv[++i];
         else if (strcmp(argv[i], "--sfz-vco2") == 0 && i + 1 < argc) cli_sfz_path[1] = argv[++i];
@@ -1697,6 +1703,15 @@ int main(int argc, char **argv) {
         // A latency change reopens BOTH streams (it's not tied to one device name), since
         // snd_pcm_set_params' latency target can only be applied at stream-open time.
         bool latency_changed = g_gui_ctx.knobs.audio_latency_ms != applied_audio_latency_ms;
+        // A Rate change: the engine follows it (g_hds_sample_rate; the FX bus rebuilds at the new rate
+        // on its next block) and both streams reopen at it, exactly like a latency change.
+        {
+            int want_rate = (int)g_gui_ctx.knobs.audio_sample_rate;
+            if (want_rate >= 8000 && want_rate <= 192000 && want_rate != g_hds_sample_rate) {
+                g_hds_sample_rate = want_rate;
+                latency_changed = true;
+            }
+        }
         // Defensive: an empty device name is never a real selection (unlike midi_device, which
         // has a genuine "auto" meaning for ""; see midi_client_should_autoconnect) -- it can only
         // mean a control packet arrived with this field not meaningfully set yet. Treat it as "no

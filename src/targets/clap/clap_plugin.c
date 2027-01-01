@@ -859,13 +859,14 @@ static bool clap_plugin_activate(const clap_plugin_t *plugin, double sample_rate
     (void)min_frames_count; (void)max_frames_count;
     HdsClapPlugin *p = (HdsClapPlugin *)plugin->plugin_data;
 
-    // SAMPLE_RATE is a hard compile-time constant throughout this engine (oscillator phase
-    // increments, envelope/LFO timing, the whole DSP core) -- not runtime-adjustable anywhere.
-    // Reject rather than silently render at the wrong pitch/tempo.
-    if ((int)(sample_rate + 0.5) != SAMPLE_RATE) {
-        fprintf(stderr, "[hds-clap] refusing activate: host requested %.0fHz, HDS only supports %dHz\n", sample_rate, SAMPLE_RATE);
+    // The engine runs at the host's rate (SAMPLE_RATE is the process-wide runtime rate, see
+    // hds_config.h; activate runs on the main thread, before processing starts). The FX bus picks
+    // the new rate up on its next block (render.c).
+    if (sample_rate < 8000.0 || sample_rate > 192000.0) {
+        fprintf(stderr, "[hds-clap] refusing activate: host requested %.0fHz, HDS supports 8-192kHz\n", sample_rate);
         return false;
     }
+    g_hds_sample_rate = (int)(sample_rate + 0.5);
 
     // Embedded OSC server -- same non-threaded, drained-once-per-block-from-the-audio-thread
     // design main() uses (see main()'s own comment on why: only one thread ever touches its own

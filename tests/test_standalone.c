@@ -5,7 +5,7 @@
 // MIDI hardware needed) and its own OSC ports. Checks:
 //   - it starts and answers /hds/ping
 //   - the audio loop runs: status pushes keep arriving
-//   - /hds/request_state returns one message per control address (5981)
+//   - /hds/request_state returns one message per control address (5982)
 //   - an OSC parameter write shows up in the next state dump
 //   - end to end: import a generated MIDI file, start recording to a WAV, press Play on the
 //     Sequencer, stop; the WAV is a valid, finalized file and contains the notes (not silence)
@@ -154,13 +154,23 @@ int main(int argc, char **argv) {
 
     // full state dump
     int n = request_state();
-    test_check(find_msg("/hds/status/state_dump_complete") && n == 5981, "standalone/state_dump", "%d control messages, expected 5981", n);
+    test_check(find_msg("/hds/status/state_dump_complete") && n == 5982, "standalone/state_dump", "%d control messages, expected 5982", n);
 
     // parameter write
     send_f("/hds/master_volume", 0.5f); collect(200, NULL);
     request_state();
     const Msg *mv = state_value("/hds/master_volume");
     test_check(mv && mv->f == 0.5f, "standalone/params/echo", "master_volume reads %g after setting 0.5", mv ? mv->f : -1);
+
+    // a live Rate change (the Audio tab's picker): the streams reopen and the loop keeps running
+    send_f("/hds/audio/sample_rate", 96000.0f); collect(300, NULL);
+    g_nmsgs = 0; collect(1000, NULL);
+    int pushes96 = 0;
+    for (int i = 0; i < g_nmsgs; i++) if (!strcmp(g_msgs[i].path, "/hds/status/peak")) pushes96++;
+    request_state();
+    const Msg *sr = state_value("/hds/audio/sample_rate");
+    test_check(pushes96 >= 5 && sr && sr->f == 96000.0f, "standalone/sample_rate/live", "at 96 kHz: %d status pushes in 1 s, rate reads %g", pushes96, sr ? sr->f : -1);
+    send_f("/hds/audio/sample_rate", 48000.0f); collect(300, NULL);
 
     // end to end: import MIDI -> record -> play -> stop
     char mid[512], wav[512];

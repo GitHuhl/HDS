@@ -128,6 +128,7 @@ void init_default_controls(SynthSharedControls *knobs) {
     for (int p = 0; p < COMBI_PROGRAM_COUNT; p++) knobs->source_routing[p].enable[0] = 1.0f;
     knobs->programs[0].pb_range_up = 2.0f; knobs->programs[0].pb_range_down = 2.0f; // standard +/-2 semitone default
     knobs->programs[0].sustain_pedal_polarity = 0.0f; // Normal
+    knobs->audio_sample_rate = (float)SAMPLE_RATE; // --sample-rate, or 48000
     knobs->audio_latency_ms = 25.0f; // matches the old hardcoded 25ms target -- no behavior change by default
     knobs->active_voice_limit = 32.0f; // matches the last-measured-safe default -- live-adjustable from here
     knobs->block_size_frames = 128.0f; // matches the old hardcoded BUFFER_SIZE -- no behavior change by default
