@@ -11,7 +11,7 @@
 static void sleep_ms(int ms) { struct timespec t = {0, ms * 1000000L}; nanosleep(&t, NULL); }
 
 #define BLOCK 256
-#define BLOCKS (SAMPLE_RATE / BLOCK)
+#define BLOCKS (HDS_DEFAULT_SAMPLE_RATE / BLOCK) // the engine runs at its default rate here
 #define FRAMES (BLOCKS * BLOCK)
 static float g_expected[FRAMES * 2];
 

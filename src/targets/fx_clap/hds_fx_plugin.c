@@ -676,6 +676,7 @@ static bool hds_fx_plugin_activate(const clap_plugin_t *plugin, double sample_ra
     // fx_engine_set_sample_rate() needs).
     HdsFxPlugin *p = (HdsFxPlugin *)plugin->plugin_data;
     fx_engine_set_sample_rate(p->fx_engine, FX_SLOT_COUNT, (float)sample_rate);
+    g_hds_sample_rate = (int)(sample_rate + 0.5); // the meters' ballistics read SAMPLE_RATE
     return true;
 }
 

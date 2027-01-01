@@ -3,7 +3,13 @@
 #ifndef HDS_CONFIG_H
 #define HDS_CONFIG_H
 
-#define SAMPLE_RATE 48000
+// The engine's sample rate, in Hz. A runtime value (48000 unless the host sets it: the standalone's
+// --sample-rate option, the CLAP plugin's activate()). Process-wide: set it on the main thread
+// before audio starts. Defined in
+// hds_config.c.
+extern int g_hds_sample_rate;
+#define SAMPLE_RATE g_hds_sample_rate
+#define HDS_DEFAULT_SAMPLE_RATE 48000
 // BUFFER_SIZE and MAX_VOICES are now hard CEILINGS for array allocation only -- how many
 // frames actually get rendered per block, and how many voices are actually allowed to be
 // simultaneously active, are live user controls (SynthSharedControls.block_size_frames and

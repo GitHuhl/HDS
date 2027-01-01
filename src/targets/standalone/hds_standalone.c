@@ -1354,6 +1354,12 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--output-device") == 0 && i + 1 < argc) cli_output_device = argv[++i];
         else if (strcmp(argv[i], "--input-device") == 0 && i + 1 < argc) cli_input_device = argv[++i];
         else if (strcmp(argv[i], "--backend") == 0 && i + 1 < argc) cli_backend = argv[++i];
+        else if (strcmp(argv[i], "--sample-rate") == 0 && i + 1 < argc) {
+            // The engine's rate (default 48000). Set before any device opens or any audio runs.
+            int sr = atoi(argv[++i]);
+            if (sr < 8000 || sr > 192000) { fprintf(stderr, "--sample-rate: %d Hz is outside 8000-192000\n", sr); return 1; }
+            g_hds_sample_rate = sr;
+        }
         else if (strcmp(argv[i], "--pipewire-force-quantum") == 0) g_pipewire_force_quantum = true;
         else if (strcmp(argv[i], "--sfz-vco1") == 0 && i + 1 < argc) cli_sfz_path[0] = argv[++i];
         else if (strcmp(argv[i], "--sfz-vco2") == 0 && i + 1 < argc) cli_sfz_path[1] = argv[++i];
