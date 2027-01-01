@@ -115,8 +115,8 @@ static void compute_fetcomp_os_lowpass_coeffs(EqBiquadCoeffs *c, float os_rate) 
     c->a2 = (1.0f - alpha) / a0;
 }
 
-static void fetcomp_init(FxFetCompState *st) {
-    const double os_rate = (double)SAMPLE_RATE * 2.0;
+static void fetcomp_init(FxFetCompState *st, float fx_sr) {
+    const double os_rate = (double)fx_sr * 2.0;
 
     const double g = tan(M_PI * 8.0 / fmax(1.0, os_rate)); // CouplingHz = 8Hz
     st->hp_g = (float)(g / (1.0 + g));
@@ -296,16 +296,17 @@ static void fetcomp_process_subsample(FxFetCompState *st, float xL, float xR,
 }
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_fetcomp_create(const FXSlotParams *params) {
+void *fx_fetcomp_create(const FXSlotParams *params, float fx_sr) {
     (void)params;
     FxFetCompState *st = calloc(1, sizeof(FxFetCompState));
     if (!st) return NULL;
-        fetcomp_init(st);
+        fetcomp_init(st, fx_sr);
     return st;
 }
 
 void run_fx_fetcomp(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxFetCompState *st = (FxFetCompState *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     const float p0 = fmaxf(0.0f, fminf(1.0f, params->param[0]));
@@ -326,7 +327,7 @@ void run_fx_fetcomp(FXSlotEngine *engine, const FXSlotParams *params, float *l, 
     const float linearisation = p6 * 0.5f; // 0..0.5, LN feedback fraction
     const float iron_amount = p7;          // 0..1, Class A/transformer drive
 
-    const double os_rate = (double)SAMPLE_RATE * 2.0;
+    const double os_rate = (double)fx_sr * 2.0;
 
     const float target_in  = powf(10.0f, input_db  / 20.0f);
     const float target_out = powf(10.0f, output_db / 20.0f);
@@ -424,9 +425,9 @@ typedef struct {
     float last_gr_db; // read back by process_fx_chain() for the GR meter
 } FxDbx160State;
 
-static void dbx160_init(FxDbx160State *st) {
-    compute_fetcomp_os_lowpass_coeffs(&st->os_coeffs_2x, (float)SAMPLE_RATE * 2.0f);
-    compute_fetcomp_os_lowpass_coeffs(&st->os_coeffs_4x, (float)SAMPLE_RATE * 4.0f);
+static void dbx160_init(FxDbx160State *st, float fx_sr) {
+    compute_fetcomp_os_lowpass_coeffs(&st->os_coeffs_2x, (float)fx_sr * 2.0f);
+    compute_fetcomp_os_lowpass_coeffs(&st->os_coeffs_4x, (float)fx_sr * 4.0f);
 }
 
 // VCA-style cubic waveshaper -- drive scales up with how much gain reduction is currently being
@@ -446,7 +447,8 @@ static inline float dbx160_saturate(float x, float drive, float gain_reduction_d
 
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_dbx160_create(const FXSlotParams *params) {
+void *fx_dbx160_create(const FXSlotParams *params, float fx_sr) {
+    (void)fx_sr;
     (void)params;
     FxDbx160State *st = calloc(1, sizeof(FxDbx160State));
     if (!st) return NULL;
@@ -455,8 +457,9 @@ void *fx_dbx160_create(const FXSlotParams *params) {
 
 void run_fx_dbx160(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxDbx160State *st = (FxDbx160State *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
-    if (!st->initialized) { dbx160_init(st); st->initialized = true; }
+    if (!st->initialized) { dbx160_init(st, fx_sr); st->initialized = true; }
 
     const float p0 = fmaxf(0.0f, fminf(1.0f, params->param[0]));
     const float p1 = fmaxf(0.0f, fminf(1.0f, params->param[1]));
@@ -476,11 +479,11 @@ void run_fx_dbx160(FXSlotEngine *engine, const FXSlotParams *params, float *l, f
     // instantaneous power, one-pole smoothed) -- same stereo-link convention as FX_TYPE_GATE and
     // FX_TYPE_OPTOCOMP above: one detector value drives both channels' gain equally so the stereo
     // image never skews toward whichever channel happens to be louder at a given instant. ---
-    const float hpf_alpha = 1.0f - expf(-2.0f * (float)M_PI * hpf_hz / (float)SAMPLE_RATE);
+    const float hpf_alpha = 1.0f - expf(-2.0f * (float)M_PI * hpf_hz / (float)fx_sr);
     const float sc_l = dbx160_hpf(*l, &st->hpf_lp[0], hpf_alpha);
     const float sc_r = dbx160_hpf(*r, &st->hpf_lp[1], hpf_alpha);
 
-    const float rms_alpha = 1.0f - expf(-1.0f / ((float)SAMPLE_RATE * 0.030f)); // ~30ms window --
+    const float rms_alpha = 1.0f - expf(-1.0f / ((float)fx_sr * 0.030f)); // ~30ms window --
                              // this smoothing time IS this effect's own effective attack, see this
                              // effect's own top comment for why there's no separate Attack knob
     const float power = fmaxf(sc_l * sc_l, sc_r * sc_r);
@@ -491,7 +494,7 @@ void run_fx_dbx160(FXSlotEngine *engine, const FXSlotParams *params, float *l, f
     float target_gain_db = 0.0f;
     if (overshoot_db > 0.0f) target_gain_db = -overshoot_db * (1.0f - 1.0f / ratio);
 
-    const float release_db_per_sample = 120.0f / (float)SAMPLE_RATE; // fixed -- no Release knob,
+    const float release_db_per_sample = 120.0f / (float)fx_sr; // fixed -- no Release knob,
                              // see this effect's own top comment
     if (target_gain_db < st->current_gain_db) {
         st->current_gain_db = target_gain_db; // attack: instant -- the smoothed detector above is
@@ -812,8 +815,8 @@ typedef struct {
     float lpf_b0, lpf_b1, lpf_a1, lpf_x1, lpf_y1;
 } FK67Xfmr1State;
 
-static void fk67_xfmr1_init(FK67Xfmr1State *s, float hpf_hz, float lpf_hz) {
-    const float fs = (float)SAMPLE_RATE;
+static void fk67_xfmr1_init(FK67Xfmr1State *s, float hpf_hz, float lpf_hz, float fx_sr) {
+    const float fs = (float)fx_sr;
     const float hpf_c = fmaxf(1.0f, fminf(0.49f * fs, hpf_hz));
     const float lpf_c = fmaxf(1.0f, fminf(0.49f * fs, lpf_hz));
 
@@ -847,8 +850,8 @@ typedef struct {
     float hpf_z1, hpf_z2, lpf_z1, lpf_z2;
 } FK67Xfmr2State;
 
-static void fk67_xfmr2_init(FK67Xfmr2State *s, float hpf_hz, float lpf_hz, float q) {
-    const float fs = (float)SAMPLE_RATE;
+static void fk67_xfmr2_init(FK67Xfmr2State *s, float hpf_hz, float lpf_hz, float q, float fx_sr) {
+    const float fs = (float)fx_sr;
     {
         const float w0 = 2.0f * (float)M_PI * hpf_hz / fs;
         const float alpha = sinf(w0) / (2.0f * q);
@@ -897,24 +900,24 @@ static const FK67TimingPreset FK67_TIMING_PRESETS[6] = {
 
 typedef struct { float cv, cv_fast, cv_slow; } FK67DetectorState;
 
-static inline float fk67_alpha(float tau_sec) {
-    return expf(-1.0f / (tau_sec * (float)SAMPLE_RATE));
+static inline float fk67_alpha(float tau_sec, float fx_sr) {
+    return expf(-1.0f / (tau_sec * (float)fx_sr));
 }
 
 // Full-wave rectification with a forward-voltage dead zone (models the real twin-diode tube
 // rectifier's own forward voltage -- signals below it produce no detector response at all, which
 // is why this whole topology sounds gentle on low-level material even at maximum drive) followed
 // by one-pole attack/release smoothing, or the dual-branch program-dependent release above.
-static float fk67_detector_process(FK67DetectorState *st, float sample, const FK67TimingPreset *preset) {
+static float fk67_detector_process(FK67DetectorState *st, float sample, const FK67TimingPreset *preset, float fx_sr) {
     const float rect_v = fmaxf(0.0f, fabsf(sample * FK67_VOLTS_PER_SAMPLE) - FK67_FORWARD_VOLTAGE_V);
-    const float alpha_attack = fk67_alpha(preset->attack_sec);
+    const float alpha_attack = fk67_alpha(preset->attack_sec, fx_sr);
     if (!preset->auto_release) {
-        const float alpha_release = fk67_alpha(preset->release_sec);
+        const float alpha_release = fk67_alpha(preset->release_sec, fx_sr);
         const float alpha = (rect_v > st->cv) ? alpha_attack : alpha_release;
         st->cv = alpha * st->cv + (1.0f - alpha) * rect_v;
     } else {
-        const float alpha_fast = fk67_alpha(preset->fast_sec);
-        const float alpha_slow = fk67_alpha(preset->slow_sec);
+        const float alpha_fast = fk67_alpha(preset->fast_sec, fx_sr);
+        const float alpha_slow = fk67_alpha(preset->slow_sec, fx_sr);
         if (rect_v > st->cv_fast) st->cv_fast = alpha_attack * st->cv_fast + (1.0f - alpha_attack) * rect_v;
         else st->cv_fast = alpha_fast * st->cv_fast;
         st->cv_slow = alpha_slow * st->cv_slow + (1.0f - alpha_slow) * rect_v;
@@ -960,12 +963,12 @@ typedef struct {
                         // process_fx_chain() for the GR meter.
 } FxFairKid67State;
 
-static void fk67_init(FxFairKid67State *st) {
+static void fk67_init(FxFairKid67State *st, float fx_sr) {
     fk67_compute_stage_coeffs(&st->coeffs_12au7, &FK67_TUBE_12AU7);
     fk67_compute_stage_coeffs(&st->coeffs_12ax7, &FK67_TUBE_12AX7);
     fk67_compute_stage_coeffs(&st->coeffs_12bh7, &FK67_TUBE_12BH7);
     fk67_compute_stage_coeffs(&st->coeffs_6386, &FK67_TUBE_6386);
-    st->dc_block_coeff = expf(-2.0f * (float)M_PI * 10.0f / (float)SAMPLE_RATE);
+    st->dc_block_coeff = expf(-2.0f * (float)M_PI * 10.0f / (float)fx_sr);
 
     // Warm-start every stage instance at its own tube type's quiescent point, and pre-charge its
     // DC blocker there too (dc_x1 = vq, dc_y1 = 0 -> the very first real sample sees zero DC-block
@@ -992,25 +995,26 @@ static void fk67_init(FxFairKid67State *st) {
     }
 
     for (int ch = 0; ch < 2; ch++) {
-        fk67_xfmr1_init(&st->xfmr_in[ch], 30.0f, 30000.0f);
-        fk67_xfmr1_init(&st->xfmr_sc_in[ch], 30.0f, 30000.0f);
-        fk67_xfmr1_init(&st->xfmr_interstage[ch], 25.0f, 22000.0f);
-        fk67_xfmr2_init(&st->xfmr_out[ch], 30.0f, 18000.0f, 0.70710678f);
+        fk67_xfmr1_init(&st->xfmr_in[ch], 30.0f, 30000.0f, fx_sr);
+        fk67_xfmr1_init(&st->xfmr_sc_in[ch], 30.0f, 30000.0f, fx_sr);
+        fk67_xfmr1_init(&st->xfmr_interstage[ch], 25.0f, 22000.0f, fx_sr);
+        fk67_xfmr2_init(&st->xfmr_out[ch], 30.0f, 18000.0f, 0.70710678f, fx_sr);
         st->detector[ch].cv = st->detector[ch].cv_fast = st->detector[ch].cv_slow = 0.0f;
     }
 }
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_fairkid67_create(const FXSlotParams *params) {
+void *fx_fairkid67_create(const FXSlotParams *params, float fx_sr) {
     (void)params;
     FxFairKid67State *st = calloc(1, sizeof(FxFairKid67State));
     if (!st) return NULL;
-        fk67_init(st);
+        fk67_init(st, fx_sr);
     return st;
 }
 
 void run_fx_fairkid67(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r, float sc_l, float sc_r) {
     FxFairKid67State *st = (FxFairKid67State *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     const float p0 = fmaxf(0.0f, fminf(1.0f, params->param[0]));
@@ -1055,7 +1059,7 @@ void run_fx_fairkid67(FXSlotEngine *engine, const FXSlotParams *params, float *l
                                               sc1, 0.0f, &FK67_TUBE_12AX7);
         const float sc3 = fk67_stage_process(&st->sc3[ch], &st->coeffs_12bh7, st->dc_block_coeff,
                                               sc2, 0.0f, &FK67_TUBE_12BH7);
-        raw_cv[ch] = fk67_detector_process(&st->detector[ch], sc3 * sc_gain, preset);
+        raw_cv[ch] = fk67_detector_process(&st->detector[ch], sc3 * sc_gain, preset, fx_sr);
     }
 
     // Stereo linking (see FX_TYPE_FAIRKID67's own comment for each mode).
@@ -1121,7 +1125,8 @@ typedef struct {
 } FxOptoCompState;
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_optocomp_create(const FXSlotParams *params) {
+void *fx_optocomp_create(const FXSlotParams *params, float fx_sr) {
+    (void)fx_sr;
     (void)params;
     FxOptoCompState *st = calloc(1, sizeof(FxOptoCompState));
     if (!st) return NULL;
@@ -1130,6 +1135,7 @@ void *fx_optocomp_create(const FXSlotParams *params) {
 
 void run_fx_optocomp(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxOptoCompState *st = (FxOptoCompState *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (!st->initialized) { st->gain_smoothed = 1.0f; st->initialized = true; }
 
@@ -1141,8 +1147,8 @@ void run_fx_optocomp(FXSlotEngine *engine, const FXSlotParams *params, float *l,
 
     const float threshold_gain = powf(10.0f, threshold_db / 20.0f);
     const float makeup_gain = powf(10.0f, makeup_db / 20.0f);
-    const float attack_coef = 1.0f - expf(-2200.0f / (attack_ms * (float)SAMPLE_RATE));
-    const float release_coef = 1.0f - expf(-2200.0f / (release_ms * (float)SAMPLE_RATE));
+    const float attack_coef = 1.0f - expf(-2200.0f / (attack_ms * (float)fx_sr));
+    const float release_coef = 1.0f - expf(-2200.0f / (release_ms * (float)fx_sr));
     const float comp_slope = 1.0f - 1.0f / ratio;
 
     // Shared mono detector/envelope -- see this effect's own #define comment for why.

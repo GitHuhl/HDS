@@ -41,13 +41,13 @@
 
 #define FX_HARDTUNE_ABS_MIN_HZ 70.0f
 #define FX_HARDTUNE_ABS_MAX_HZ 1100.0f
-#define FX_HARDTUNE_MIN_LAG 44  // SAMPLE_RATE/1100Hz
-#define FX_HARDTUNE_MAX_LAG 686 // SAMPLE_RATE/70Hz
-#define FX_HARDTUNE_YIN_WINDOW 1400 // > FX_HARDTUNE_MAX_LAG with real margin for the difference function's own overlap sum
-#define FX_HARDTUNE_YIN_HOP 480     // 10ms at 48kHz -- how often pitch is re-detected
-#define FX_HARDTUNE_BUF_SIZE 4096   // power of 2 (cheap masking); comfortably covers YIN_WINDOW + PSOLA's own read-behind depth
+// The lags, window, hop and PSOLA delay scale with the sample rate (computed per state in
+// fx_hardtune_create(): 44, 686, 1400, 480 and 686 samples at 48 kHz); the arrays are sized for
+// FX_MAX_SAMPLE_RATE.
+#define FX_HARDTUNE_MAX_LAG ((int)((float)FX_MAX_SAMPLE_RATE / FX_HARDTUNE_ABS_MIN_HZ) + 1)
+#define FX_HARDTUNE_YIN_WINDOW (2 * FX_HARDTUNE_MAX_LAG + 28) // > max lag with real margin for the difference function's own overlap sum
+#define FX_HARDTUNE_BUF_SIZE 16384  // power of 2 (cheap masking); comfortably covers YIN_WINDOW + PSOLA's own read-behind depth
 #define FX_HARDTUNE_BUF_MASK (FX_HARDTUNE_BUF_SIZE - 1)
-#define FX_HARDTUNE_PSOLA_DELAY FX_HARDTUNE_MAX_LAG // samples the PSOLA read stays behind the write pointer -- this IS the effect's fixed added latency
 
 // YIN (de Cheveigne & Kawahara, 2002): difference function -> cumulative mean normalized difference
 // function -> absolute-threshold local-minimum search (falling back to the global minimum if no
@@ -56,7 +56,7 @@
 // window is -- low for noise/silence/unvoiced consonants, used by the caller as a voiced/unvoiced
 // gate. window_size/min_lag/max_lag are all runtime values (Voice Range's own narrowed search
 // range), bounded by the compile-time FX_HARDTUNE_MAX_LAG-sized scratch arrays below.
-static float hardtune_yin_detect(const float *window, int window_size, int min_lag, int max_lag, float *out_confidence) {
+static float hardtune_yin_detect(const float *window, int window_size, int min_lag, int max_lag, float *out_confidence, float fx_sr) {
     static const float THRESHOLD = 0.15f;
     float d[FX_HARDTUNE_MAX_LAG + 1];
     float d_prime[FX_HARDTUNE_MAX_LAG + 1];
@@ -113,7 +113,7 @@ static float hardtune_yin_detect(const float *window, int window_size, int min_l
     }
 
     *out_confidence = 1.0f - fminf(1.0f, d_prime[tau_est]);
-    return (float)SAMPLE_RATE / fmaxf(1.0f, tau_refined);
+    return (float)fx_sr / fmaxf(1.0f, tau_refined);
 }
 
 // Scale membership tables (1 = in-scale semitone, indexed 0-11 from the root) -- Chromatic accepts
@@ -161,6 +161,13 @@ typedef struct {
     float yin_window[FX_HARDTUNE_YIN_WINDOW]; // mono-summed scratch, refilled every hop
     int hop_counter;
 
+    // From the sample rate, set once by fx_hardtune_create().
+    int min_lag_abs;   // rate / 1100 Hz (ceil)
+    int max_lag_abs;   // rate / 70 Hz (ceil)
+    int yin_window_len; // 2 * max_lag_abs + 28
+    int yin_hop;       // 10 ms -- how often pitch is re-detected
+    int psola_delay;   // = max_lag_abs: samples the PSOLA read stays behind the write pointer -- this IS the effect's fixed added latency
+
     float tracked_f0;        // Tracking-Speed-smoothed detected pitch, Hz (held during unvoiced gaps)
     float grain_period;      // current PSOLA grain period in samples, from tracked_f0 (held likewise) -- only ever updated once per HOP, see smoothed_grain_period's own comment
     float smoothed_grain_period; // grain_period chased at the SAMPLE rate -- see its own comment at this effect's per-sample PSOLA block
@@ -193,19 +200,26 @@ static float hardtune_read_interp(const float *chan_buf, uint32_t write_pos, flo
 }
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_hardtune_create(const FXSlotParams *params) {
+void *fx_hardtune_create(const FXSlotParams *params, float fx_sr) {
     (void)params;
     FxHardTuneState *st = calloc(1, sizeof(FxHardTuneState));
     if (!st) return NULL;
+    st->min_lag_abs = (int)ceilf(fx_sr / FX_HARDTUNE_ABS_MAX_HZ);
+    st->max_lag_abs = (int)ceilf(fx_sr / FX_HARDTUNE_ABS_MIN_HZ);
+    if (st->max_lag_abs > FX_HARDTUNE_MAX_LAG) st->max_lag_abs = FX_HARDTUNE_MAX_LAG;
+    st->yin_window_len = 2 * st->max_lag_abs + 28;
+    st->yin_hop = (int)lrintf(fx_sr * 0.01f);
+    st->psola_delay = st->max_lag_abs;
     return st;
 }
 
 void run_fx_hardtune(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxHardTuneState *st = (FxHardTuneState *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (!st->initialized) {
         st->tracked_f0 = 200.0f; // arbitrary reasonable starting guess, overwritten by the first real detection
-        st->grain_period = (float)SAMPLE_RATE / st->tracked_f0;
+        st->grain_period = (float)fx_sr / st->tracked_f0;
         st->smoothed_grain_period = st->grain_period;
         st->target_ratio = 1.0f;
         st->hop_target_ratio = 1.0f;
@@ -227,10 +241,10 @@ void run_fx_hardtune(FXSlotEngine *engine, const FXSlotParams *params, float *l,
     const int vibrato_mod_choice = (int)(fmaxf(0.0f, fminf(1.0f, params->param[9])) * 2.0f + 0.5f); // 0=None,1=Mod Wheel,2=Aftertouch
     const float range_min_hz = HARDTUNE_VOICE_RANGE_HZ[voice_range_idx][0];
     const float range_max_hz = HARDTUNE_VOICE_RANGE_HZ[voice_range_idx][1];
-    int min_lag = (int)((float)SAMPLE_RATE / range_max_hz);
-    int max_lag = (int)((float)SAMPLE_RATE / range_min_hz);
-    if (min_lag < FX_HARDTUNE_MIN_LAG) min_lag = FX_HARDTUNE_MIN_LAG;
-    if (max_lag > FX_HARDTUNE_MAX_LAG) max_lag = FX_HARDTUNE_MAX_LAG;
+    int min_lag = (int)((float)fx_sr / range_max_hz);
+    int max_lag = (int)((float)fx_sr / range_min_hz);
+    if (min_lag < st->min_lag_abs) min_lag = st->min_lag_abs;
+    if (max_lag > st->max_lag_abs) max_lag = st->max_lag_abs;
 
     // Write this sample into both channels' delay lines.
     uint32_t idx = st->write_pos & FX_HARDTUNE_BUF_MASK;
@@ -239,18 +253,18 @@ void run_fx_hardtune(FXSlotEngine *engine, const FXSlotParams *params, float *l,
 
     // --- Analysis: YIN once per hop, on a mono-summed window of the most recent YIN_WINDOW samples ---
     st->hop_counter++;
-    if (st->hop_counter >= FX_HARDTUNE_YIN_HOP) {
+    if (st->hop_counter >= st->yin_hop) {
         st->hop_counter = 0;
         float peak = 0.0f;
-        for (int i = 0; i < FX_HARDTUNE_YIN_WINDOW; i++) {
-            uint32_t src = (uint32_t)((int32_t)st->write_pos - (FX_HARDTUNE_YIN_WINDOW - 1 - i));
+        for (int i = 0; i < st->yin_window_len; i++) {
+            uint32_t src = (uint32_t)((int32_t)st->write_pos - (st->yin_window_len - 1 - i));
             float mono = 0.5f * (st->buf[0][src & FX_HARDTUNE_BUF_MASK] + st->buf[1][src & FX_HARDTUNE_BUF_MASK]);
             st->yin_window[i] = mono;
             peak = fmaxf(peak, fabsf(mono));
         }
 
         float confidence = 0.0f;
-        float detected_hz = hardtune_yin_detect(st->yin_window, FX_HARDTUNE_YIN_WINDOW, min_lag, max_lag, &confidence);
+        float detected_hz = hardtune_yin_detect(st->yin_window, st->yin_window_len, min_lag, max_lag, &confidence, fx_sr);
         // Voiced gate: a real level floor (skip near-silence entirely, matching every other effect's
         // own "nothing meaningful to process" posture) AND YIN's own confidence, AND the result must
         // actually land inside this call's search range (a sanity check against the parabolic
@@ -260,11 +274,11 @@ void run_fx_hardtune(FXSlotEngine *engine, const FXSlotParams *params, float *l,
         if (st->voiced) {
             // Tracking Speed: one-pole smoother in log-frequency domain, updated once per hop (this
             // smoother's own "sample rate" is hops/second, not SAMPLE_RATE -- see its own rate calc).
-            const float tracking_hop_rate_hz = (float)SAMPLE_RATE / (float)FX_HARDTUNE_YIN_HOP;
+            const float tracking_hop_rate_hz = (float)fx_sr / (float)st->yin_hop;
             const float tracking_rate = 1.0f - expf(-1.0f / (0.001f * tracking_ms * tracking_hop_rate_hz));
             float log_tracked = log2f(st->tracked_f0) + (log2f(detected_hz) - log2f(st->tracked_f0)) * tracking_rate;
             st->tracked_f0 = exp2f(log_tracked);
-            float period = (float)SAMPLE_RATE / st->tracked_f0;
+            float period = (float)fx_sr / st->tracked_f0;
             st->grain_period = fmaxf((float)min_lag, fminf((float)max_lag, period));
         }
         // Unvoiced: hold tracked_f0/grain_period at their last good values (avoids a spurious jump
@@ -292,7 +306,7 @@ void run_fx_hardtune(FXSlotEngine *engine, const FXSlotParams *params, float *l,
     }
 
     // --- Per-sample: Retune Speed glides target_ratio toward this hop's goal ---
-    const float retune_rate = 1.0f - expf(-1.0f / (0.001f * retune_ms * (float)SAMPLE_RATE));
+    const float retune_rate = 1.0f - expf(-1.0f / (0.001f * retune_ms * (float)fx_sr));
     float log_cur = log2f(st->target_ratio) + (log2f(st->hop_target_ratio) - log2f(st->target_ratio)) * retune_rate;
     st->target_ratio = exp2f(log_cur);
 
@@ -309,7 +323,7 @@ void run_fx_hardtune(FXSlotEngine *engine, const FXSlotParams *params, float *l,
     if (vibrato_mod_choice == 1) vibrato_cc_scale = engine->midi.modwheel;
     else if (vibrato_mod_choice == 2) vibrato_cc_scale = engine->midi.channel_pressure;
     const float vibrato_semitones = sinf(2.0f * (float)M_PI * st->vibrato_phase) * vibrato_depth_semitones * vibrato_cc_scale;
-    st->vibrato_phase += vibrato_rate_hz / (float)SAMPLE_RATE;
+    st->vibrato_phase += vibrato_rate_hz / (float)fx_sr;
     if (st->vibrato_phase >= 1.0f) st->vibrato_phase -= 1.0f;
 
     // Live pitch bend (see engine->midi.bend_semitones's own comment): a final multiplicative
@@ -334,7 +348,7 @@ void run_fx_hardtune(FXSlotEngine *engine, const FXSlotParams *params, float *l,
     // the rest of the way instead of one -- an intentional, inaudible trade: it only ever smooths
     // where this value feeds a continuously-read PSOLA position, never anything perceived as a
     // discrete pitch-correction decision (that's target_ratio/Retune Speed's own job, upstream).
-    const float period_smooth_rate = 1.0f - expf(-1.0f / (0.003f * (float)SAMPLE_RATE));
+    const float period_smooth_rate = 1.0f - expf(-1.0f / (0.003f * (float)fx_sr));
     st->smoothed_grain_period += (st->grain_period - st->smoothed_grain_period) * period_smooth_rate;
 
     // --- PSOLA resynthesis: two Hann-crossfaded taps, phase wraps mod smoothed_grain_period (see
@@ -357,8 +371,8 @@ void run_fx_hardtune(FXSlotEngine *engine, const FXSlotParams *params, float *l,
     const float win_a = 0.5f - 0.5f * cosf(2.0f * (float)M_PI * frac_a);
     const float win_b = 0.5f - 0.5f * cosf(2.0f * (float)M_PI * frac_b);
 
-    const float offset_a = -(float)FX_HARDTUNE_PSOLA_DELAY + (frac_a * st->smoothed_grain_period - st->smoothed_grain_period * 0.5f);
-    const float offset_b = -(float)FX_HARDTUNE_PSOLA_DELAY + (frac_b * st->smoothed_grain_period - st->smoothed_grain_period * 0.5f);
+    const float offset_a = -(float)st->psola_delay + (frac_a * st->smoothed_grain_period - st->smoothed_grain_period * 0.5f);
+    const float offset_b = -(float)st->psola_delay + (frac_b * st->smoothed_grain_period - st->smoothed_grain_period * 0.5f);
 
     *l = hardtune_read_interp(st->buf[0], st->write_pos, offset_a) * win_a
        + hardtune_read_interp(st->buf[0], st->write_pos, offset_b) * win_b;
@@ -414,7 +428,8 @@ typedef struct {
 } FxDbx120xState;
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_dbx120x_create(const FXSlotParams *params) {
+void *fx_dbx120x_create(const FXSlotParams *params, float fx_sr) {
+    (void)fx_sr;
     (void)params;
     FxDbx120xState *st = calloc(1, sizeof(FxDbx120xState));
     if (!st) return NULL;
@@ -423,6 +438,7 @@ void *fx_dbx120x_create(const FXSlotParams *params) {
 
 void run_fx_dbx120x(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxDbx120xState *st = (FxDbx120xState *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (!st->initialized) {
         st->tracked_hz = 80.0f; // arbitrary reasonable bass-fundamental starting guess, overwritten by the first real detection
@@ -451,7 +467,7 @@ void run_fx_dbx120x(FXSlotEngine *engine, const FXSlotParams *params, float *l, 
     // normalized one-pole DC-blocker already used for FX_TYPE_DBX160's own sidechain HPF (see
     // dbx160_hpf's own comment).
     float mono_in = (*l + *r) * 0.5f;
-    const float dc_alpha = 1.0f - expf(-2.0f * (float)M_PI * 5.0f / (float)SAMPLE_RATE);
+    const float dc_alpha = 1.0f - expf(-2.0f * (float)M_PI * 5.0f / (float)fx_sr);
     mono_in = dbx160_hpf(mono_in, &st->dc_lp, dc_alpha);
 
     // --- Band-limit: 4-pole (24dB/oct) lowpass on the DC-blocked mono sum, feeding BOTH the
@@ -459,7 +475,7 @@ void run_fx_dbx120x(FXSlotEngine *engine, const FXSlotParams *params, float *l, 
     // -- this is a pre-filter for tracking/gating, not a tone-shaping tool; a player wanting
     // resonance should chain a real MultiFilter slot instead.
     const float k = 1.4142135f; // Butterworth-ish damping for a plain, non-resonant lowpass
-    const float g = tanf((float)M_PI * track_hz / (float)SAMPLE_RATE);
+    const float g = tanf((float)M_PI * track_hz / (float)fx_sr);
     const float a1 = 1.0f / (1.0f + g * (g + k));
     const float a2 = g * a1;
     const float a3 = g * a2;
@@ -473,8 +489,8 @@ void run_fx_dbx120x(FXSlotEngine *engine, const FXSlotParams *params, float *l, 
     // to the real hardware's own minimal control set) stops the gate chattering on a signal
     // hovering right at Threshold.
     float band_peak = fabsf(lp);
-    const float env_attack_rate = 1.0f - expf(-1.0f / (0.001f * 5.0f * (float)SAMPLE_RATE)); // fixed 5ms
-    const float env_release_rate = 1.0f - expf(-1.0f / (0.001f * 80.0f * (float)SAMPLE_RATE)); // fixed 80ms, just for envelope smoothing (separate from the gate's own Release below)
+    const float env_attack_rate = 1.0f - expf(-1.0f / (0.001f * 5.0f * (float)fx_sr)); // fixed 5ms
+    const float env_release_rate = 1.0f - expf(-1.0f / (0.001f * 80.0f * (float)fx_sr)); // fixed 80ms, just for envelope smoothing (separate from the gate's own Release below)
     float env_rate = (band_peak > st->band_env) ? env_attack_rate : env_release_rate;
     st->band_env += (band_peak - st->band_env) * env_rate;
 
@@ -486,8 +502,8 @@ void run_fx_dbx120x(FXSlotEngine *engine, const FXSlotParams *params, float *l, 
         st->gate_open = false;
     }
     float target_gain = st->gate_open ? 1.0f : 0.0f;
-    const float gate_attack_rate = 1.0f - expf(-1.0f / (0.001f * 10.0f * (float)SAMPLE_RATE)); // fixed 10ms
-    const float gate_release_rate = 1.0f - expf(-1.0f / (0.001f * release_ms * (float)SAMPLE_RATE));
+    const float gate_attack_rate = 1.0f - expf(-1.0f / (0.001f * 10.0f * (float)fx_sr)); // fixed 10ms
+    const float gate_release_rate = 1.0f - expf(-1.0f / (0.001f * release_ms * (float)fx_sr));
     float gate_rate = (target_gain > st->engage_gain) ? gate_attack_rate : gate_release_rate;
     st->engage_gain += (target_gain - st->engage_gain) * gate_rate;
 
@@ -513,18 +529,18 @@ void run_fx_dbx120x(FXSlotEngine *engine, const FXSlotParams *params, float *l, 
     // -hyst and fired the instant it's armed AND lp rises past +hyst (however many samples that
     // takes), is immune to this regardless of how slowly the signal crosses.
     st->samples_since_crossing++;
-    uint32_t refractory_samples = (uint32_t)((float)SAMPLE_RATE / (track_hz * 2.5f));
+    uint32_t refractory_samples = (uint32_t)((float)fx_sr / (track_hz * 2.5f));
     const float hyst = 0.0005f; // small dead-band, well below any real signal of interest
     if (lp < -hyst) st->crossing_armed = true;
     if (st->crossing_armed && lp >= hyst && st->samples_since_crossing >= refractory_samples) {
         float measured_period_samples = (float)st->samples_since_crossing;
-        float measured_hz = (float)SAMPLE_RATE / measured_period_samples;
+        float measured_hz = (float)fx_sr / measured_period_samples;
         if (measured_hz >= FX_DBX120X_TRACK_MIN_HZ * 0.5f && measured_hz <= track_hz * 1.5f) {
             // Event-driven one-pole smoother in log-frequency domain -- Tracking Glide's own
             // "sample rate" is crossing-events/second (irregular), so the rate uses the REAL
             // elapsed time since the last update (measured_period_samples / SAMPLE_RATE), not
             // a fixed hop duration the way FX_TYPE_HARDTUNE's hop-driven smoother can.
-            float dt_sec = measured_period_samples / (float)SAMPLE_RATE;
+            float dt_sec = measured_period_samples / (float)fx_sr;
             float glide_rate = 1.0f - expf(-dt_sec / (0.001f * glide_ms));
             float log_tracked = log2f(st->tracked_hz) + (log2f(measured_hz) - log2f(st->tracked_hz)) * glide_rate;
             st->tracked_hz = exp2f(log_tracked);
@@ -536,7 +552,7 @@ void run_fx_dbx120x(FXSlotEngine *engine, const FXSlotParams *params, float *l, 
     // Per-sample anti-click chase (see FxDbx120xState's own comment) -- always runs, regardless
     // of whether a crossing happened this sample, so smoothed_hz glides continuously toward
     // whatever tracked_hz last became rather than snapping at each sparse update event.
-    const float smooth_rate = 1.0f - expf(-1.0f / (0.003f * (float)SAMPLE_RATE)); // fixed ~3ms
+    const float smooth_rate = 1.0f - expf(-1.0f / (0.003f * (float)fx_sr)); // fixed ~3ms
     st->smoothed_hz += (st->tracked_hz - st->smoothed_hz) * smooth_rate;
 
     // --- Synthesis: a clean, phase-continuous sine at smoothed_hz/divide_ratio (Half = 1 octave
@@ -544,7 +560,7 @@ void run_fx_dbx120x(FXSlotEngine *engine, const FXSlotParams *params, float *l, 
     // analog-style octave dividers actually output, and the "buzzy rather than clean sub" sound
     // that's part of why so many digital subharmonic generators read as unmusical).
     float osc_freq = st->smoothed_hz / (float)divide_ratio;
-    st->osc_phase += osc_freq / (float)SAMPLE_RATE;
+    st->osc_phase += osc_freq / (float)fx_sr;
     if (st->osc_phase >= 1.0f) st->osc_phase -= floorf(st->osc_phase);
     float sub_tone = sinf(2.0f * (float)M_PI * st->osc_phase) * st->engage_gain * synthesis_level;
 

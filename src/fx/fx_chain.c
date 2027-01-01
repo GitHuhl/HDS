@@ -52,6 +52,19 @@ static const FxMidiInputs fx_midi_idle = { -1.0f, 0.0f, 0.0f, 0.0f };
 void reset_fx_engine(FXSlotEngine *engine, int slot_count) {
     for (int s = 0; s < slot_count; s++) {
         engine[s].active_type = FX_TYPE_OFF; engine[s].state = NULL; engine[s].midi = fx_midi_idle;
+        engine[s].sample_rate = (float)SAMPLE_RATE;
+    }
+}
+
+void fx_engine_set_sample_rate(FXSlotEngine *engine, int slot_count, float sample_rate) {
+    if (sample_rate < 8000.0f) sample_rate = 8000.0f;
+    if (sample_rate > (float)FX_MAX_SAMPLE_RATE) sample_rate = (float)FX_MAX_SAMPLE_RATE;
+    for (int s = 0; s < slot_count; s++) {
+        if (engine[s].sample_rate == sample_rate) continue;
+        fx_state_destroy(engine[s].active_type, engine[s].state);
+        engine[s].state = NULL;
+        engine[s].active_type = FX_TYPE_OFF; // the next sync_fx_engine_types() rebuilds it at the new rate
+        engine[s].sample_rate = sample_rate;
     }
 }
 
@@ -126,31 +139,31 @@ void fx_engine_midi_from_globals(FXSlotEngine *engine, int slot_count) {
 // this must be called at least once after any fx_type change and before that slot is dispatched --
 // render_audio_block satisfies this once per block; a test or other direct caller driving
 // process_fx_chain() outside render_audio_block must call this itself first.
-void *fx_state_create(int type, const FXSlotParams *params) {
+void *fx_state_create(int type, const FXSlotParams *params, float sample_rate) {
     switch (type) {
-        case FX_TYPE_ENSEMBLE: return fx_ensemble_create(params);
-        case FX_TYPE_STEREOCHORUS: return fx_stereochorus_create(params);
-        case FX_TYPE_STEREODOUBLER: return fx_stereodoubler_create(params);
-        case FX_TYPE_TAPEDELAY2: return fx_tapedelay2_create(params);
-        case FX_TYPE_CREAMCOAT: return fx_creamcoat_create(params);
-        case FX_TYPE_DENSITY3: return fx_density3_create(params);
-        case FX_TYPE_POINTYGUITAR: return fx_pointyguitar_create(params);
-        case FX_TYPE_GUITARCONDITIONER: return fx_guitarconditioner_create(params);
-        case FX_TYPE_CABS2: return fx_cabs2_create(params);
-        case FX_TYPE_FETCOMP: return fx_fetcomp_create(params);
-        case FX_TYPE_DBX160: return fx_dbx160_create(params);
-        case FX_TYPE_FAIRKID67: return fx_fairkid67_create(params);
-        case FX_TYPE_OPTOCOMP: return fx_optocomp_create(params);
-        case FX_TYPE_EQ3: return fx_eq3_create(params);
-        case FX_TYPE_SSL4K: return fx_ssl4k_create(params);
-        case FX_TYPE_MULTIFILTER: return fx_multifilter_create(params);
-        case FX_TYPE_DEESSER: return fx_deesser_create(params);
-        case FX_TYPE_GATE: return fx_gate_create(params);
-        case FX_TYPE_LIMITER: return fx_limiter_create(params);
-        case FX_TYPE_PEAKMAX: return fx_peakmax_create(params);
-        case FX_TYPE_HARDTUNE: return fx_hardtune_create(params);
-        case FX_TYPE_DBX120X: return fx_dbx120x_create(params);
-        case FX_TYPE_FDNVERB: return fx_fdnverb_create(params);
+        case FX_TYPE_ENSEMBLE: return fx_ensemble_create(params, sample_rate);
+        case FX_TYPE_STEREOCHORUS: return fx_stereochorus_create(params, sample_rate);
+        case FX_TYPE_STEREODOUBLER: return fx_stereodoubler_create(params, sample_rate);
+        case FX_TYPE_TAPEDELAY2: return fx_tapedelay2_create(params, sample_rate);
+        case FX_TYPE_CREAMCOAT: return fx_creamcoat_create(params, sample_rate);
+        case FX_TYPE_DENSITY3: return fx_density3_create(params, sample_rate);
+        case FX_TYPE_POINTYGUITAR: return fx_pointyguitar_create(params, sample_rate);
+        case FX_TYPE_GUITARCONDITIONER: return fx_guitarconditioner_create(params, sample_rate);
+        case FX_TYPE_CABS2: return fx_cabs2_create(params, sample_rate);
+        case FX_TYPE_FETCOMP: return fx_fetcomp_create(params, sample_rate);
+        case FX_TYPE_DBX160: return fx_dbx160_create(params, sample_rate);
+        case FX_TYPE_FAIRKID67: return fx_fairkid67_create(params, sample_rate);
+        case FX_TYPE_OPTOCOMP: return fx_optocomp_create(params, sample_rate);
+        case FX_TYPE_EQ3: return fx_eq3_create(params, sample_rate);
+        case FX_TYPE_SSL4K: return fx_ssl4k_create(params, sample_rate);
+        case FX_TYPE_MULTIFILTER: return fx_multifilter_create(params, sample_rate);
+        case FX_TYPE_DEESSER: return fx_deesser_create(params, sample_rate);
+        case FX_TYPE_GATE: return fx_gate_create(params, sample_rate);
+        case FX_TYPE_LIMITER: return fx_limiter_create(params, sample_rate);
+        case FX_TYPE_PEAKMAX: return fx_peakmax_create(params, sample_rate);
+        case FX_TYPE_HARDTUNE: return fx_hardtune_create(params, sample_rate);
+        case FX_TYPE_DBX120X: return fx_dbx120x_create(params, sample_rate);
+        case FX_TYPE_FDNVERB: return fx_fdnverb_create(params, sample_rate);
 #if HDS_NAM_ENABLED
         case FX_TYPE_NAM: return fx_nam_create(params);
 #endif
@@ -176,7 +189,7 @@ void sync_fx_engine_types(const FXSlotParams *fx_params, FXSlotEngine *fx_engine
         int type = (int)fx_params[s].fx_type;
         if (type != fx_engine[s].active_type) {
             fx_state_destroy(fx_engine[s].active_type, fx_engine[s].state);
-            fx_engine[s].state = fx_state_create(type, &fx_params[s]);
+            fx_engine[s].state = fx_state_create(type, &fx_params[s], fx_engine[s].sample_rate);
             fx_engine[s].active_type = type;
         }
     }

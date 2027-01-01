@@ -32,7 +32,8 @@ static inline float fx_eq3_fraction_to_hz(float fraction) {
 }
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_eq3_create(const FXSlotParams *params) {
+void *fx_eq3_create(const FXSlotParams *params, float fx_sr) {
+    (void)fx_sr;
     (void)params;
     FxEq3State *st = calloc(1, sizeof(FxEq3State));
     if (!st) return NULL;
@@ -41,6 +42,7 @@ void *fx_eq3_create(const FXSlotParams *params) {
 
 void run_fx_eq3(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxEq3State *st = (FxEq3State *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     EqBandParams bands[3];
@@ -56,7 +58,7 @@ void run_fx_eq3(FXSlotEngine *engine, const FXSlotParams *params, float *l, floa
 
     float sl = *l, sr = *r;
     for (int band = 0; band < 3; band++) {
-        EqBiquadCoeffs c = compute_eq_band_coeffs(&bands[band], band);
+        EqBiquadCoeffs c = compute_eq_band_coeffs(&bands[band], band, fx_sr);
         sl = run_eq_biquad(sl, &c, &st->z1[band][0], &st->z2[band][0]);
         sr = run_eq_biquad(sr, &c, &st->z1[band][1], &st->z2[band][1]);
     }
@@ -84,8 +86,8 @@ typedef struct {
 // alignment) -- same RBJ-cookbook HPF form already used for FairKid67's own output-transformer
 // coloration (fk67_xfmr2_init's own hpf_coeffs, just above), reused here as a plain audible HPF
 // rather than a fixed sub-audio corner.
-static void ssl4k_compute_hpf_coeffs(EqBiquadCoeffs *c, float freq_hz) {
-    const float fs = (float)SAMPLE_RATE;
+static void ssl4k_compute_hpf_coeffs(EqBiquadCoeffs *c, float freq_hz, float fx_sr) {
+    const float fs = (float)fx_sr;
     const float w0 = 2.0f * (float)M_PI * fmaxf(20.0f, fminf(2000.0f, freq_hz)) / fs;
     const float alpha = sinf(w0) / (2.0f * 0.70710678f);
     const float cosw0 = cosf(w0);
@@ -98,7 +100,8 @@ static void ssl4k_compute_hpf_coeffs(EqBiquadCoeffs *c, float freq_hz) {
 }
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_ssl4k_create(const FXSlotParams *params) {
+void *fx_ssl4k_create(const FXSlotParams *params, float fx_sr) {
+    (void)fx_sr;
     (void)params;
     FxSsl4kState *st = calloc(1, sizeof(FxSsl4kState));
     if (!st) return NULL;
@@ -107,6 +110,7 @@ void *fx_ssl4k_create(const FXSlotParams *params) {
 
 void run_fx_ssl4k(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxSsl4kState *st = (FxSsl4kState *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     // Console (E/G) -- see fx_types.h's own comment: this selects the LMF/HMF top-of-range
@@ -145,7 +149,7 @@ void run_fx_ssl4k(FXSlotEngine *engine, const FXSlotParams *params, float *l, fl
     bands[1].q = fmaxf(0.15f, lmf_q_base / (1.0f + q_narrow_rate * fabsf(bands[1].gain_db)));
     bands[2].q = fmaxf(0.15f, hmf_q_base / (1.0f + q_narrow_rate * fabsf(bands[2].gain_db)));
 
-    ssl4k_compute_hpf_coeffs(&st->hpf_coeffs, ssl4k_fraction_to_hz(params->param[0], 20.0f, 500.0f));
+    ssl4k_compute_hpf_coeffs(&st->hpf_coeffs, ssl4k_fraction_to_hz(params->param[0], 20.0f, 500.0f), fx_sr);
 
     // bands[] index -> compute_eq_band_coeffs()'s own band_index (0=Low Shelf, 1=Mid Peak,
     // 2=High Shelf): LF is a Low Shelf, LMF/HMF are both Mid Peak (bell) bands, HF is a High Shelf.
@@ -153,7 +157,7 @@ void run_fx_ssl4k(FXSlotEngine *engine, const FXSlotParams *params, float *l, fl
     float sl = run_eq_biquad(*l, &st->hpf_coeffs, &st->hpf_z1[0], &st->hpf_z2[0]);
     float sr = run_eq_biquad(*r, &st->hpf_coeffs, &st->hpf_z1[1], &st->hpf_z2[1]);
     for (int band = 0; band < 4; band++) {
-        EqBiquadCoeffs c = compute_eq_band_coeffs(&bands[band], SSL4K_EQ_BAND_INDEX[band]);
+        EqBiquadCoeffs c = compute_eq_band_coeffs(&bands[band], SSL4K_EQ_BAND_INDEX[band], fx_sr);
         sl = run_eq_biquad(sl, &c, &st->z1[band][0], &st->z2[band][0]);
         sr = run_eq_biquad(sr, &c, &st->z1[band][1], &st->z2[band][1]);
     }
@@ -200,7 +204,8 @@ typedef struct {
 } FxMultiFilterState;
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_multifilter_create(const FXSlotParams *params) {
+void *fx_multifilter_create(const FXSlotParams *params, float fx_sr) {
+    (void)fx_sr;
     (void)params;
     FxMultiFilterState *st = calloc(1, sizeof(FxMultiFilterState));
     if (!st) return NULL;
@@ -209,6 +214,7 @@ void *fx_multifilter_create(const FXSlotParams *params) {
 
 void run_fx_multifilter(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxMultiFilterState *st = (FxMultiFilterState *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     int filter_type = 1 + (int)(fmaxf(0.0f, fminf(1.0f, params->param[0])) * 3.0f + 0.5f); // 0..3 -> 1..4 (LP/HP/BP/Notch)
@@ -231,7 +237,7 @@ void run_fx_multifilter(FXSlotEngine *engine, const FXSlotParams *params, float 
     if (two_pole_stages > FX_FILTER_MAX_2POLE_STAGES) two_pole_stages = FX_FILTER_MAX_2POLE_STAGES;
 
     const float k = fmaxf(0.05f, 2.0f * (1.0f - res_q / 100.0f));
-    const float g = tanf((float)M_PI * cutoff_hz / (float)SAMPLE_RATE);
+    const float g = tanf((float)M_PI * cutoff_hz / (float)fx_sr);
     const float a1 = 1.0f / (1.0f + g * (g + k));
     const float a2 = g * a1;
     const float a3 = g * a2;
@@ -259,7 +265,8 @@ typedef struct {
 } FxDeEsserState;
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_deesser_create(const FXSlotParams *params) {
+void *fx_deesser_create(const FXSlotParams *params, float fx_sr) {
+    (void)fx_sr;
     (void)params;
     FxDeEsserState *st = calloc(1, sizeof(FxDeEsserState));
     if (!st) return NULL;
@@ -268,6 +275,7 @@ void *fx_deesser_create(const FXSlotParams *params) {
 
 void run_fx_deesser(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxDeEsserState *st = (FxDeEsserState *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (!st->initialized) { st->gain_smoothed = 1.0f; st->initialized = true; }
 
@@ -285,7 +293,7 @@ void run_fx_deesser(FXSlotEngine *engine, const FXSlotParams *params, float *l, 
     // (sibilance) band; the low band is `input - high`, exact by construction (see this effect's
     // own #define comment for why that needs no separately-designed lowpass at all).
     const float k = 1.41421356f; // Q = 1/k = 0.7071, Butterworth
-    const float g = tanf((float)M_PI * freq_hz / (float)SAMPLE_RATE);
+    const float g = tanf((float)M_PI * freq_hz / (float)fx_sr);
     const float a1 = 1.0f / (1.0f + g * (g + k));
     const float a2 = g * a1;
     const float a3 = g * a2;
@@ -304,7 +312,7 @@ void run_fx_deesser(FXSlotEngine *engine, const FXSlotParams *params, float *l, 
     const float level = fmaxf(fabsf(high_l), fabsf(high_r));
     const float gain_target = fminf(1.0f, powf(level / threshold_gain, -comp_slope));
     const float rate_ms = (gain_target < st->gain_smoothed) ? attack_ms : release_ms;
-    const float rate = 1.0f - expf(-1.0f / (0.001f * rate_ms * (float)SAMPLE_RATE));
+    const float rate = 1.0f - expf(-1.0f / (0.001f * rate_ms * (float)fx_sr));
     st->gain_smoothed += (gain_target - st->gain_smoothed) * rate;
 
     st->last_gr_db = fmaxf(0.0f, -20.0f * log10f(fmaxf(1e-6f, st->gain_smoothed)));
