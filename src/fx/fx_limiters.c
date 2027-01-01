@@ -37,7 +37,8 @@ typedef struct {
 } FxGateState;
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_gate_create(const FXSlotParams *params) {
+void *fx_gate_create(const FXSlotParams *params, float fx_sr) {
+    (void)fx_sr;
     (void)params;
     FxGateState *st = calloc(1, sizeof(FxGateState));
     if (!st) return NULL;
@@ -46,6 +47,7 @@ void *fx_gate_create(const FXSlotParams *params) {
 
 void run_fx_gate(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxGateState *st = (FxGateState *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (!st->initialized) { st->gain = 1.0f; st->gate_open = true; st->initialized = true; } // open by default, not closed
 
@@ -65,7 +67,7 @@ void run_fx_gate(FXSlotEngine *engine, const FXSlotParams *params, float *l, flo
     float close_threshold_lin = powf(10.0f, (threshold_db - hysteresis_db) / 20.0f);
     float range_lin = powf(10.0f, range_db / 20.0f);
     float peak = fmaxf(fabsf(*l), fabsf(*r));
-    float hold_samples = hold_ms * 0.001f * (float)SAMPLE_RATE;
+    float hold_samples = hold_ms * 0.001f * (float)fx_sr;
 
     if (!st->gate_open) {
         if (peak >= open_threshold_lin) { st->gate_open = true; st->hold_samples_left = hold_samples; }
@@ -83,7 +85,7 @@ void run_fx_gate(FXSlotEngine *engine, const FXSlotParams *params, float *l, flo
     // ramp, not a literal single-sample jump, or opening/closing would click audibly -- "zero-
     // latency" means no signal delay, not an instant, click-prone gain step).
     float rate_ms = (target_gain > st->gain) ? attack_ms : release_ms;
-    float rate = 1.0f - expf(-1.0f / (0.001f * rate_ms * (float)SAMPLE_RATE));
+    float rate = 1.0f - expf(-1.0f / (0.001f * rate_ms * (float)fx_sr));
     st->gain += (target_gain - st->gain) * rate;
 
     *l *= st->gain;
@@ -109,7 +111,8 @@ typedef struct {
 } FxLimiterState;
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_limiter_create(const FXSlotParams *params) {
+void *fx_limiter_create(const FXSlotParams *params, float fx_sr) {
+    (void)fx_sr;
     (void)params;
     FxLimiterState *st = calloc(1, sizeof(FxLimiterState));
     if (!st) return NULL;
@@ -118,6 +121,7 @@ void *fx_limiter_create(const FXSlotParams *params) {
 
 void run_fx_limiter(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxLimiterState *st = (FxLimiterState *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (!st->initialized) { st->gain = 1.0f; st->initialized = true; }
 
@@ -139,7 +143,7 @@ void run_fx_limiter(FXSlotEngine *engine, const FXSlotParams *params, float *l, 
         if (needed_gain < st->gain) {
             st->gain = needed_gain; // attack: instant
         } else {
-            float release_rate = 1.0f - expf(-1.0f / (0.001f * release_ms * (float)SAMPLE_RATE));
+            float release_rate = 1.0f - expf(-1.0f / (0.001f * release_ms * (float)fx_sr));
             st->gain += (needed_gain - st->gain) * release_rate;
         }
         sl *= st->gain;
@@ -209,7 +213,7 @@ float fx_limiter_gr_db(const void *state) { return ((const FxLimiterState *)stat
 // SAMPLE_RATE -- see fx_peakmax_activate()). 256 gives a large safety margin (up to ~384kHz) for a
 // value that's actually always 64 today, matching this codebase's own general "bound generously,
 // clamp defensively" posture elsewhere (e.g. OSC_DISPATCH_TABLE_SIZE).
-#define PEAKMAX_MAX_LOOKAHEAD 256
+#define PEAKMAX_MAX_LOOKAHEAD 1024 // 384 samples at 192 kHz
 #define PEAKMAX_MAX_MA_SIZE (PEAKMAX_MAX_LOOKAHEAD / 2 + 1)
 #define PEAKMAX_DITHER_HISTORY 9
 
@@ -351,7 +355,7 @@ typedef struct {
     int history_index;
     int dither_type;       // 0=None, 1=Type1, 2=Type2
     int shaping_type;      // 0=None, 1=Moderate, 2=Normal, 3=Ultra
-    int sample_rate_index; // 0..3, from SAMPLE_RATE
+    int sample_rate_index; // 0..3, from fx_sr
     float scaling;         // 1 << (24 - bits)
 } PeakMaxDither;
 
@@ -432,7 +436,7 @@ static void peakmax_dither_process(PeakMaxDither *d, float *l, float *r) {
 }
 
 typedef struct {
-    int lookahead_size;   // computed once, from SAMPLE_RATE -- see fx_peakmax_activate()
+    int lookahead_size;   // computed once, from the sample rate -- see fx_peakmax_activate()
     float ref20_mult;     // srate / -log(0.1), for peakmax_filter1_g()
 
     PeakMaxMinWindow lookahead_min;
@@ -450,15 +454,15 @@ typedef struct {
     bool initialized;
 } FxPeakMaxState;
 
-static void fx_peakmax_activate(FxPeakMaxState *st) {
+static void fx_peakmax_activate(FxPeakMaxState *st, float fx_sr) {
     // Same formula the original computes on every samplerate change (@init's own `sample_rate !=
     // srate` guard) -- this engine's SAMPLE_RATE is a fixed compile-time constant, so there's only
     // ever one value to compute, once, here.
-    int lookahead = (int)(floorf((0.0014f * (float)SAMPLE_RATE) / 64.0f + 0.6f) * 64.0f);
+    int lookahead = (int)(floorf((0.0014f * (float)fx_sr) / 64.0f + 0.6f) * 64.0f);
     if (lookahead < 64) lookahead = 64; // never less than one 64-sample chunk
     if (lookahead > PEAKMAX_MAX_LOOKAHEAD) lookahead = PEAKMAX_MAX_LOOKAHEAD; // defensive clamp -- see PEAKMAX_MAX_LOOKAHEAD's own comment
     st->lookahead_size = lookahead;
-    st->ref20_mult = (float)SAMPLE_RATE / -logf(0.1f);
+    st->ref20_mult = (float)fx_sr / -logf(0.1f);
 
     peakmax_minwindow_reset(&st->lookahead_min, st->lookahead_size, 1.0f);
     int ma_size = st->lookahead_size / 2 + 1;
@@ -478,7 +482,7 @@ static void fx_peakmax_activate(FxPeakMaxState *st) {
     // sample-rate bucket for the dither's own noise-shaping table (see PEAKMAX_DITHER_IR) --
     // SAMPLE_RATE is fixed today, but this mirrors the original's own bucketing exactly rather than
     // hardcoding "always bucket 1".
-    int sr_idx = (SAMPLE_RATE <= 44100) ? 0 : (SAMPLE_RATE <= 48000) ? 1 : (SAMPLE_RATE <= 88200) ? 2 : 3;
+    int sr_idx = (fx_sr <= 44100) ? 0 : (fx_sr <= 48000) ? 1 : (fx_sr <= 88200) ? 2 : 3;
     peakmax_dither_reset(&st->dither);
     st->dither.sample_rate_index = sr_idx;
 
@@ -487,11 +491,11 @@ static void fx_peakmax_activate(FxPeakMaxState *st) {
 }
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_peakmax_create(const FXSlotParams *params) {
+void *fx_peakmax_create(const FXSlotParams *params, float fx_sr) {
     (void)params;
     FxPeakMaxState *st = calloc(1, sizeof(FxPeakMaxState));
     if (!st) return NULL;
-        fx_peakmax_activate(st);
+        fx_peakmax_activate(st, fx_sr);
     return st;
 }
 

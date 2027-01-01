@@ -835,7 +835,7 @@ float render_audio_block(HdsSampleEngine *se, HdsEngineState *engine, SynthVoice
     // correct and far cheaper than redoing the trig 3 bands x up to 9 Programs x every sample.
     EqBiquadCoeffs eq_coeffs[COMBI_PROGRAM_COUNT + 1][3];
     for (int p = 0; p <= COMBI_PROGRAM_COUNT; p++) {
-        for (int b = 0; b < 3; b++) eq_coeffs[p][b] = compute_eq_band_coeffs(&knobs->programs[p].eq_bands[b], b);
+        for (int b = 0; b < 3; b++) eq_coeffs[p][b] = compute_eq_band_coeffs(&knobs->programs[p].eq_bands[b], b, (float)SAMPLE_RATE);
     }
 
     // One-sample-delayed feedback state for LFO Phase modulation: holds each LFO's phase-shift

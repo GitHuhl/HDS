@@ -13,7 +13,7 @@
 
 #define MAX_SLOTS 32
 
-static void run_case(const char *name, int type, int variant, int slot_count, int source_count, int first_slot) {
+static void run_case(const char *name, int type, int variant, int slot_count, int source_count, int first_slot, float rate) {
     static FXSlotParams P[MAX_SLOTS];
     static FXSlotEngine E[MAX_SLOTS];
     memset(P, 0, sizeof P);
@@ -32,13 +32,14 @@ static void run_case(const char *name, int type, int variant, int slot_count, in
 
     srand(7); // Airwindows ports seed their dither from rand() when their state is created
     reset_fx_engine(E, slot_count);
+    fx_engine_set_sample_rate(E, slot_count, rate);
     sync_fx_engine_types(P, E, slot_count);
 
     float sc_l[8] = {0}, sc_r[8] = {0};
     float gr[MAX_SLOTS] = {0}, dump[MAX_SLOTS] = {0}, so_l[MAX_SLOTS] = {0}, so_r[MAX_SLOTS] = {0};
     TestHash h; test_hash_init(&h);
     int bad = 0; float peak = 0;
-    for (int i = 0; i < 48000; i++) {
+    for (int i = 0; i < (int)rate; i++) {
         float in_l = test_frand() * 2 - 1, in_r = test_frand() * 2 - 1;
         float note = ((i / 4800) % 2) ? 60.0f + (float)(i / 9600) : -1.0f;
         g_hardtune_held_note = note; g_hardtune_bend_semitones = 0.5f; g_hardtune_modwheel = 0.3f;
@@ -57,7 +58,7 @@ static void run_case(const char *name, int type, int variant, int slot_count, in
     }
     test_hash_bytes(&h, gr, sizeof gr);
     test_check(bad == 0, name, "%d non-finite or out-of-range output/meter values (peak %g)", bad, peak);
-    test_hash_print(&h, name);
+    if (rate == 48000.0f) test_hash_print(&h, name); // other rates: checked for finite/bounded output only
 }
 
 int main(void) {
@@ -66,10 +67,22 @@ int main(void) {
         if (type == FX_TYPE_NAM) continue;
         for (int v = 0; v < 4; v++) {
             snprintf(name, sizeof name, "fx_chain/type%02d/v%d", type, v);
-            run_case(name, type, v, 12, 2, 0);
+            run_case(name, type, v, 12, 2, 0, 48000.0f);
         }
     }
-    run_case("fx_chain/32slot_8source/eq3", FX_TYPE_EQ3, 0, 32, 8, 20);
-    run_case("fx_chain/32slot_8source/fdnverb", FX_TYPE_FDNVERB, 2, 32, 8, 25);
+    // The effects follow the slot's sample rate: the same cases at 44.1 and 96 kHz must stay finite
+    // (and bounded for in-range params).
+    static const float rates[] = { 44100.0f, 96000.0f };
+    for (int k = 0; k < 2; k++) {
+        for (int type = 1; type <= 25; type++) {
+            if (type == FX_TYPE_NAM || type == FX_TYPE_BROADCAST_DELAY) continue;
+            for (int v = 0; v < 4; v++) {
+                snprintf(name, sizeof name, "fx_chain/%gHz/type%02d/v%d", rates[k], type, v);
+                run_case(name, type, v, 12, 2, 0, rates[k]);
+            }
+        }
+    }
+    run_case("fx_chain/32slot_8source/eq3", FX_TYPE_EQ3, 0, 32, 8, 20, 48000.0f);
+    run_case("fx_chain/32slot_8source/fdnverb", FX_TYPE_FDNVERB, 2, 32, 8, 25, 48000.0f);
     return test_exit_code();
 }

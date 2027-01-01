@@ -11,10 +11,8 @@
 #include <string.h>
 
 // --- FX_TYPE_FDNVERB: see its own #define comment above for the full design, provenance, and the
-// two dead reference-source params deliberately not carried over. Rate ratio is fixed at compile
-// time (unlike the reference's own runtime sampleRate) since this engine's own SAMPLE_RATE always
-// is -- every delay length below is the reference's own 44100Hz table scaled by this ratio once.
-static const float FX_FDNVERB_RATE_RATIO = (float)SAMPLE_RATE / 44100.0f;
+// two dead reference-source params deliberately not carried over. Every delay length below is the
+// reference's own 44100Hz table scaled by (slot sample rate / 44100).
 
 #define FX_FDNVERB_NUM_DELAYS 8
 // Power of 2 for cheap masking; comfortably covers this effect's own largest possible base delay
@@ -22,7 +20,7 @@ static const float FX_FDNVERB_RATE_RATIO = (float)SAMPLE_RATE / 44100.0f;
 // @ 48kHz) plus modulation's own few-sample wobble, with real margin -- deliberately NOT the
 // reference's own wasteful flat "2 seconds" allocation, which this design never needs (see the
 // max-base-delay arithmetic above).
-#define FX_FDNVERB_BUF_SIZE 4096
+#define FX_FDNVERB_BUF_SIZE 16384 // x4 for up to FX_MAX_SAMPLE_RATE
 #define FX_FDNVERB_BUF_MASK (FX_FDNVERB_BUF_SIZE - 1)
 #define FX_FDNVERB_NUM_DIFFUSERS 4
 // Covers every scaled diffuser delay used below (input diffusers up to ~195 samples, Early
@@ -30,15 +28,15 @@ static const float FX_FDNVERB_RATE_RATIO = (float)SAMPLE_RATE / 44100.0f;
 // integer delays (a true allpass comb, not a fractional/interpolated read), so plain modulo
 // indexing against each instance's own capacity (not a power-of-2 mask) matches the reference
 // exactly.
-#define FX_FDNVERB_SMALL_DIFFUSER_CAP 256
+#define FX_FDNVERB_SMALL_DIFFUSER_CAP 1024 // x4 for up to FX_MAX_SAMPLE_RATE
 #define FX_FDNVERB_ER_TAPS 16
 #define FX_FDNVERB_ER_DIFFUSERS 2
 // Power of 2 covering the largest scaled Early Reflections tap delay (87.5ms reference tap *
 // Size's own max 1.5x scale * 48 samples/ms, ~6300 samples) with real margin.
-#define FX_FDNVERB_ER_BUF_SIZE 8192
+#define FX_FDNVERB_ER_BUF_SIZE 32768 // x4 for up to FX_MAX_SAMPLE_RATE
 #define FX_FDNVERB_ER_BUF_MASK (FX_FDNVERB_ER_BUF_SIZE - 1)
 // Power of 2 covering this effect's own max Pre-Delay (250ms * 48kHz = 12000 samples) with margin.
-#define FX_FDNVERB_PREDELAY_BUF_SIZE 16384
+#define FX_FDNVERB_PREDELAY_BUF_SIZE 65536 // x4 for up to FX_MAX_SAMPLE_RATE
 #define FX_FDNVERB_PREDELAY_MASK (FX_FDNVERB_PREDELAY_BUF_SIZE - 1)
 
 // Hadamard 8x8 matrix, pre-normalized by 1/sqrt(8) -- energy-preserving (orthogonal) mixing, the
@@ -56,7 +54,7 @@ static const float FX_FDNVERB_HADAMARD[FX_FDNVERB_NUM_DELAYS][FX_FDNVERB_NUM_DEL
 }; // each entry above is implicitly * FX_FDNVERB_NORM (applied once at point of use, not stored
    // 64 times over -- the reference stores it pre-multiplied; this is numerically identical)
 
-// Prime-length delays at 44100Hz (20-51ms range) -- scaled by FX_FDNVERB_RATE_RATIO and Size's own
+// Prime-length delays at 44100Hz (20-51ms range) -- scaled by (fx_sr / 44100.0f) and Size's own
 // sizeScale at point of use, since Size can change live.
 static const int FX_FDNVERB_BASE_DELAYS_44100[FX_FDNVERB_NUM_DELAYS] = {
     887, 1097, 1361, 1559, 1709, 1867, 2053, 2251
@@ -153,7 +151,8 @@ typedef struct {
 } FxFdnverbState;
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_fdnverb_create(const FXSlotParams *params) {
+void *fx_fdnverb_create(const FXSlotParams *params, float fx_sr) {
+    (void)fx_sr;
     (void)params;
     FxFdnverbState *st = calloc(1, sizeof(FxFdnverbState));
     if (!st) return NULL;
@@ -162,18 +161,19 @@ void *fx_fdnverb_create(const FXSlotParams *params) {
 
 void run_fx_fdnverb(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxFdnverbState *st = (FxFdnverbState *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (!st->initialized) {
         for (int i = 0; i < FX_FDNVERB_NUM_DELAYS; i++) st->fdn_lfo_phase[i] = FX_FDNVERB_LFO_PHASES[i];
         for (int i = 0; i < FX_FDNVERB_NUM_DIFFUSERS; i++) {
-            int d = (int)(FX_FDNVERB_DIFFUSER_DELAYS_44100[i] * FX_FDNVERB_RATE_RATIO);
+            int d = (int)(FX_FDNVERB_DIFFUSER_DELAYS_44100[i] * (fx_sr / 44100.0f));
             st->input_diffusers[i].delay_samples = d;
             st->input_diffusers[i].cap = d + 4;
         }
         for (int ch = 0; ch < 2; ch++) {
             const int *dl = (ch == 0) ? FX_FDNVERB_ER_DIFFUSER_DELAYS_L : FX_FDNVERB_ER_DIFFUSER_DELAYS_R;
             for (int i = 0; i < FX_FDNVERB_ER_DIFFUSERS; i++) {
-                int d = (int)(dl[i] * FX_FDNVERB_RATE_RATIO);
+                int d = (int)(dl[i] * (fx_sr / 44100.0f));
                 st->er_diffusers[ch][i].delay_samples = d;
                 st->er_diffusers[ch][i].cap = d + 4;
             }
@@ -196,7 +196,7 @@ void run_fx_fdnverb(FXSlotEngine *engine, const FXSlotParams *params, float *l, 
     uint32_t pd_idx = st->predelay_write_pos & FX_FDNVERB_PREDELAY_MASK;
     st->predelay_buf[0][pd_idx] = *l;
     st->predelay_buf[1][pd_idx] = *r;
-    const float predelay_samples = predelay_ms * (float)SAMPLE_RATE / 1000.0f;
+    const float predelay_samples = predelay_ms * (float)fx_sr / 1000.0f;
     // Reuses fdnverb_read_interp's own bounded-offset trick even though this buffer's mask
     // differs -- the function only ever masks with FX_FDNVERB_BUF_MASK, so a raw manual
     // interpolated read is done here instead rather than parametrizing the mask for one call site.
@@ -220,7 +220,7 @@ void run_fx_fdnverb(FXSlotEngine *engine, const FXSlotParams *params, float *l, 
     // double-counted version) ---
     {
         float size_scale = 0.3f + room_size * 1.2f;
-        float ms_to_samples = (float)SAMPLE_RATE / 1000.0f;
+        float ms_to_samples = (float)fx_sr / 1000.0f;
         for (int t = 0; t < FX_FDNVERB_ER_TAPS; t++) {
             int dl = (int)(FX_FDNVERB_ER_TAP_MS_L[t] * size_scale * ms_to_samples); if (dl < 1) dl = 1;
             int dr = (int)(FX_FDNVERB_ER_TAP_MS_R[t] * size_scale * ms_to_samples); if (dr < 1) dr = 1;
@@ -260,16 +260,16 @@ void run_fx_fdnverb(FXSlotEngine *engine, const FXSlotParams *params, float *l, 
 
         float size_scale = 0.3f + room_size * 1.2f;
         float lp_freq = 1000.0f + (1.0f - damping) * 14000.0f;
-        lp_freq = fmaxf(200.0f, fminf((float)SAMPLE_RATE * 0.49f, lp_freq));
-        float lp_coeff = expf(-2.0f * (float)M_PI * lp_freq / (float)SAMPLE_RATE);
+        lp_freq = fmaxf(200.0f, fminf((float)fx_sr * 0.49f, lp_freq));
+        float lp_coeff = expf(-2.0f * (float)M_PI * lp_freq / (float)fx_sr);
 
         float delay_out[FX_FDNVERB_NUM_DELAYS];
         float base_delay[FX_FDNVERB_NUM_DELAYS];
         for (int i = 0; i < FX_FDNVERB_NUM_DELAYS; i++) {
-            base_delay[i] = (float)FX_FDNVERB_BASE_DELAYS_44100[i] * FX_FDNVERB_RATE_RATIO * size_scale;
+            base_delay[i] = (float)FX_FDNVERB_BASE_DELAYS_44100[i] * (fx_sr / 44100.0f) * size_scale;
             // Phase advances THEN is read this same sample, matching the reference's own order.
             float rate_hz = FX_FDNVERB_LFO_RATES[i] * mod_rate_hz;
-            st->fdn_lfo_phase[i] += 2.0f * (float)M_PI * rate_hz / (float)SAMPLE_RATE;
+            st->fdn_lfo_phase[i] += 2.0f * (float)M_PI * rate_hz / (float)fx_sr;
             if (st->fdn_lfo_phase[i] >= 2.0f * (float)M_PI) st->fdn_lfo_phase[i] -= 2.0f * (float)M_PI;
             float depth_samples = 0.5f + mod_depth * 3.0f;
             float mod_offset = sinf(st->fdn_lfo_phase[i]) * depth_samples;
@@ -279,7 +279,7 @@ void run_fx_fdnverb(FXSlotEngine *engine, const FXSlotParams *params, float *l, 
         float filtered[FX_FDNVERB_NUM_DELAYS];
         for (int i = 0; i < FX_FDNVERB_NUM_DELAYS; i++) {
             st->fdn_damping_lp_state[i] = delay_out[i] * (1.0f - lp_coeff) + st->fdn_damping_lp_state[i] * lp_coeff;
-            float feedback_gain = freeze ? 1.0f : powf(10.0f, -3.0f * base_delay[i] / (rt60 * (float)SAMPLE_RATE));
+            float feedback_gain = freeze ? 1.0f : powf(10.0f, -3.0f * base_delay[i] / (rt60 * (float)fx_sr));
             filtered[i] = st->fdn_damping_lp_state[i] * feedback_gain;
         }
 

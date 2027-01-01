@@ -49,13 +49,13 @@ typedef struct { float b0, b1, b2, a1, a2; } EqBiquadCoeffs;
 // true identity filter algebraically (b0=a0/b1=a1/b2=a2 before normalizing falls out of the same
 // formulas at A=1), but skipped here anyway as a cheap, explicit bypass -- no trig needed at all
 // for a band a player has left flat.
-static inline EqBiquadCoeffs compute_eq_band_coeffs(const EqBandParams *band, int band_index) {
+static inline EqBiquadCoeffs compute_eq_band_coeffs(const EqBandParams *band, int band_index, float fx_sr) {
     EqBiquadCoeffs c = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f }; // transparent passthrough
     float gain_db = fmaxf(-18.0f, fminf(18.0f, band->gain_db));
     if (gain_db == 0.0f) return c;
     float freq_hz = fmaxf(20.0f, fminf(20000.0f, band->freq));
     float A = powf(10.0f, gain_db / 40.0f);
-    float w0 = 2.0f * (float)M_PI * freq_hz / (float)SAMPLE_RATE;
+    float w0 = 2.0f * (float)M_PI * freq_hz / fx_sr;
     float cos_w0 = cosf(w0), sin_w0 = sinf(w0);
     float b0, b1, b2, a0, a1, a2;
     if (band_index == 1) {
@@ -744,6 +744,9 @@ typedef struct {
     char nam_ir_path[SAMPLE_PATH_LEN];
 } FXSlotParams;
 
+// Highest sample rate the effects' fixed-size buffers are sized for.
+#define FX_MAX_SAMPLE_RATE 192000
+
 // MIDI-derived inputs an effect reads (FX_TYPE_HARDTUNE's MIDI target, pitch bend and vibrato
 // controllers). Per slot, so two hosts or two buses never share one; set with fx_engine_set_midi().
 typedef struct {
@@ -762,6 +765,7 @@ typedef struct {
     int active_type;
     void *state;
     FxMidiInputs midi;
+    float sample_rate; // Hz, set by reset_fx_engine()/fx_engine_set_sample_rate(); effects read it
 } FXSlotEngine;
 
 

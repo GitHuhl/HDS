@@ -105,7 +105,8 @@ typedef struct {
 } FxCreamCoatState;
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_creamcoat_create(const FXSlotParams *params) {
+void *fx_creamcoat_create(const FXSlotParams *params, float fx_sr) {
+    (void)fx_sr;
     (void)params;
     FxCreamCoatState *st = calloc(1, sizeof(FxCreamCoatState));
     if (!st) return NULL;
@@ -130,6 +131,7 @@ void *fx_creamcoat_create(const FXSlotParams *params) {
 
 void run_fx_creamcoat(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxCreamCoatState *st = (FxCreamCoatState *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     float A = fmaxf(0.0f, fminf(1.0f, params->param[0])); // Select
@@ -138,7 +140,7 @@ void run_fx_creamcoat(FXSlotEngine *engine, const FXSlotParams *params, float *l
     float D = fmaxf(0.0f, fminf(1.0f, params->param[3])); // Predelay
     float E = fmaxf(0.0f, fminf(1.0f, params->param[4])); // Wetness
 
-    float overallscale = (float)SAMPLE_RATE / 44100.0f;
+    float overallscale = (float)fx_sr / 44100.0f;
 
     int clearcoat = (int)(A * 16.999f);
     if (clearcoat != st->prevclearcoat) {
@@ -436,7 +438,8 @@ static inline float density3_waveshape_sample(float x, float density) {
 }
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_density3_create(const FXSlotParams *params) {
+void *fx_density3_create(const FXSlotParams *params, float fx_sr) {
+    (void)fx_sr;
     (void)params;
     FxDensity3State *st = calloc(1, sizeof(FxDensity3State));
     if (!st) return NULL;
@@ -447,6 +450,7 @@ void *fx_density3_create(const FXSlotParams *params) {
 
 void run_fx_density3(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxDensity3State *st = (FxDensity3State *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     // param[0] Density, param[1] Highpass, param[2] Output -- all 0..1 (see the FX_TYPE_DENSITY3
@@ -459,7 +463,7 @@ void run_fx_density3(FXSlotEngine *engine, const FXSlotParams *params, float *l,
     // coefficient is scaled so its character stays consistent across sample rates, referenced
     // against 44100Hz. highpass^3 (not highpass itself) gives most of the knob's travel to the
     // low end of its range, where the audible difference per turn is largest.
-    float overallscale = (float)SAMPLE_RATE / 44100.0f;
+    float overallscale = (float)fx_sr / 44100.0f;
     float iir_amount = (highpass * highpass * highpass) / overallscale;
     // The original resets its leaky-integrator state to silence once per processReplacing call
     // whenever Highpass is fully off, so a stale nonzero iir sample can never leak back in as a
@@ -524,7 +528,8 @@ typedef struct {
 } FxPointyGuitarState;
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_pointyguitar_create(const FXSlotParams *params) {
+void *fx_pointyguitar_create(const FXSlotParams *params, float fx_sr) {
+    (void)fx_sr;
     (void)params;
     FxPointyGuitarState *st = calloc(1, sizeof(FxPointyGuitarState));
     if (!st) return NULL;
@@ -535,6 +540,7 @@ void *fx_pointyguitar_create(const FXSlotParams *params) {
 
 void run_fx_pointyguitar(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxPointyGuitarState *st = (FxPointyGuitarState *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     // param[0..9] A-J, per this effect's own FX_TYPE_POINTYGUITAR comment above.
@@ -549,7 +555,7 @@ void run_fx_pointyguitar(FXSlotEngine *engine, const FXSlotParams *params, float
     float i_ = fmaxf(0.0f, fminf(1.0f, params->param[8])); // Gate
     float j = fmaxf(0.0f, fminf(1.0f, params->param[9])); // Output
 
-    float overallscale = (float)SAMPLE_RATE / 44100.0f;
+    float overallscale = (float)fx_sr / 44100.0f;
 
     float drive = a + 0.618033988749894f;
     float angG[10];
@@ -729,7 +735,8 @@ typedef struct {
 } FxGuitarConditionerState;
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_guitarconditioner_create(const FXSlotParams *params) {
+void *fx_guitarconditioner_create(const FXSlotParams *params, float fx_sr) {
+    (void)fx_sr;
     (void)params;
     FxGuitarConditionerState *st = calloc(1, sizeof(FxGuitarConditionerState));
     if (!st) return NULL;
@@ -740,11 +747,12 @@ void *fx_guitarconditioner_create(const FXSlotParams *params) {
 }
 
 void run_fx_guitarconditioner(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
+    const float fx_sr = engine->sample_rate;
     (void)params; // no params -- see this effect's own FX_TYPE_GUITARCONDITIONER comment above
     FxGuitarConditionerState *st = (FxGuitarConditionerState *)engine->state;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
-    float overallscale = (float)SAMPLE_RATE / 44100.0f;
+    float overallscale = (float)fx_sr / 44100.0f;
     float iirTreble = 0.287496f / overallscale; // tight is -1
     float iirBass = 0.085184f / overallscale;   // tight is 1
     iirTreble += iirTreble;
@@ -853,7 +861,8 @@ typedef struct {
 } FxCabs2State;
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_cabs2_create(const FXSlotParams *params) {
+void *fx_cabs2_create(const FXSlotParams *params, float fx_sr) {
+    (void)fx_sr;
     (void)params;
     FxCabs2State *st = calloc(1, sizeof(FxCabs2State));
     if (!st) return NULL;
@@ -865,11 +874,12 @@ void *fx_cabs2_create(const FXSlotParams *params) {
 
 void run_fx_cabs2(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxCabs2State *st = (FxCabs2State *)engine->state;
+    const float fx_sr = engine->sample_rate;
     if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     float a = fmaxf(0.0f, fminf(1.0f, params->param[0])); // Lowpass
     float b = fmaxf(0.0f, fminf(1.0f, params->param[1])); // Hipass
-    float overallscale = (float)SAMPLE_RATE / 44100.0f;
+    float overallscale = (float)fx_sr / 44100.0f;
     float lFreq = powf(fmaxf(a, 0.002f), overallscale); // the lowpass
     float hFreq = powf(b, overallscale + 2.0f);          // the highpass
 

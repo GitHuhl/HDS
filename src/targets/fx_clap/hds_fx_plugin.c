@@ -672,13 +672,10 @@ static void hds_fx_plugin_destroy(const clap_plugin_t *plugin) {
 
 static bool hds_fx_plugin_activate(const clap_plugin_t *plugin, double sample_rate, uint32_t min_frames_count, uint32_t max_frames_count) {
     (void)min_frames_count; (void)max_frames_count;
-    (void)plugin;
-    // SAMPLE_RATE is a hard compile-time constant throughout every ported effect (delay-line
-    // sizing, filter coefficient math) -- same posture as clap_plugin.c's own activate().
-    if ((int)(sample_rate + 0.5) != SAMPLE_RATE) {
-        fprintf(stderr, "[hds-fx] refusing activate: host requested %.0fHz, HDS FX only supports %dHz\n", sample_rate, SAMPLE_RATE);
-        return false;
-    }
+    // The effects follow the host's rate (activate runs on the main thread, as
+    // fx_engine_set_sample_rate() needs). The broadcast delay alone is still tuned for SAMPLE_RATE.
+    HdsFxPlugin *p = (HdsFxPlugin *)plugin->plugin_data;
+    fx_engine_set_sample_rate(p->fx_engine, FX_SLOT_COUNT, (float)sample_rate);
     return true;
 }
 

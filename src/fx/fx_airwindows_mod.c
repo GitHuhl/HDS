@@ -44,13 +44,13 @@ typedef struct {
 } FxEnsembleState;
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_ensemble_create(const FXSlotParams *params) {
+void *fx_ensemble_create(const FXSlotParams *params, float fx_sr) {
     (void)params;
     FxEnsembleState *st = calloc(1, sizeof(FxEnsembleState));
     if (!st) return NULL;
         st->oneA = st->oneB = st->oneC = st->oneD = st->oneE = st->oneF = 1;
         st->oneG = st->oneH = st->oneI = st->oneJ = st->oneK = st->oneL = 1;
-        int cycle_end = SAMPLE_RATE / 44100; if (cycle_end < 1) cycle_end = 1; if (cycle_end > 4) cycle_end = 4;
+        int cycle_end = fx_sr / 44100; if (cycle_end < 1) cycle_end = 1; if (cycle_end > 4) cycle_end = 4;
         st->cycle_end = cycle_end;
         st->fpdL = (uint32_t)rand(); while (st->fpdL < 16386) st->fpdL = (uint32_t)rand();
         st->fpdR = (uint32_t)rand(); while (st->fpdR < 16386) st->fpdR = (uint32_t)rand();
@@ -194,13 +194,13 @@ typedef struct {
 } FxStereoChorusState;
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_stereochorus_create(const FXSlotParams *params) {
+void *fx_stereochorus_create(const FXSlotParams *params, float fx_sr) {
     (void)params;
     FxStereoChorusState *st = calloc(1, sizeof(FxStereoChorusState));
     if (!st) return NULL;
         st->sweepL = (float)(M_PI / 2.7);
         st->sweepR = (float)M_PI;
-        int cycle_end = SAMPLE_RATE / 44100; if (cycle_end < 1) cycle_end = 1; if (cycle_end > 4) cycle_end = 4;
+        int cycle_end = fx_sr / 44100; if (cycle_end < 1) cycle_end = 1; if (cycle_end > 4) cycle_end = 4;
         st->cycle_end = cycle_end;
         st->fpdL = (uint32_t)rand(); while (st->fpdL < 16386) st->fpdL = (uint32_t)rand();
         st->fpdR = (uint32_t)rand(); while (st->fpdR < 16386) st->fpdR = (uint32_t)rand();
@@ -362,7 +362,7 @@ typedef struct {
 #define STEREODOUBLER_WIDTH 2300
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_stereodoubler_create(const FXSlotParams *params) {
+void *fx_stereodoubler_create(const FXSlotParams *params, float fx_sr) {
     (void)params;
     FxStereoDoublerState *st = calloc(1, sizeof(FxStereoDoublerState));
     if (!st) return NULL;
@@ -373,7 +373,7 @@ void *fx_stereodoubler_create(const FXSlotParams *params) {
         st->positionR[0] = 0; st->positionR[1] = (float)(w / 3); st->positionR[2] = (float)((w / 3) * 2);
         st->positionR[3] = (float)(w / 5); st->positionR[4] = (float)((w / 5) * 2); st->positionR[5] = (float)((w / 5) * 3);
         st->positionR[6] = (float)((w / 5) * 4); st->positionR[7] = (float)(w / 2);
-        int cycle_end = SAMPLE_RATE / 44100; if (cycle_end < 1) cycle_end = 1; if (cycle_end > 4) cycle_end = 4;
+        int cycle_end = fx_sr / 44100; if (cycle_end < 1) cycle_end = 1; if (cycle_end > 4) cycle_end = 4;
         st->cycle_end = cycle_end;
         st->fpdL = (uint32_t)rand(); while (st->fpdL < 16386) st->fpdL = (uint32_t)rand();
         st->fpdR = (uint32_t)rand(); while (st->fpdR < 16386) st->fpdR = (uint32_t)rand();
@@ -624,11 +624,11 @@ typedef struct {
 } FxTapeDelay2State;
 
 // Allocates and initializes this effect's state. Main thread only (slot setup/type change).
-void *fx_tapedelay2_create(const FXSlotParams *params) {
+void *fx_tapedelay2_create(const FXSlotParams *params, float fx_sr) {
     (void)params;
     FxTapeDelay2State *st = calloc(1, sizeof(FxTapeDelay2State));
     if (!st) return NULL;
-        int cycle_end = SAMPLE_RATE / 44100; if (cycle_end < 1) cycle_end = 1; if (cycle_end > 4) cycle_end = 4;
+        int cycle_end = fx_sr / 44100; if (cycle_end < 1) cycle_end = 1; if (cycle_end > 4) cycle_end = 4;
         st->cycle_end = cycle_end;
         st->fpdL = (uint32_t)rand(); while (st->fpdL < 16386) st->fpdL = (uint32_t)rand();
         st->fpdR = (uint32_t)rand(); while (st->fpdR < 16386) st->fpdR = (uint32_t)rand();
