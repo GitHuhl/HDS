@@ -164,6 +164,7 @@ void *fx_state_create(int type, const FXSlotParams *params, float sample_rate) {
         case FX_TYPE_HARDTUNE: return fx_hardtune_create(params, sample_rate);
         case FX_TYPE_DBX120X: return fx_dbx120x_create(params, sample_rate);
         case FX_TYPE_FDNVERB: return fx_fdnverb_create(params, sample_rate);
+        case FX_TYPE_BROADCAST_DELAY: return fx_broadcastdelay_create(params, sample_rate);
 #if HDS_NAM_ENABLED
         case FX_TYPE_NAM: return fx_nam_create(params);
 #endif

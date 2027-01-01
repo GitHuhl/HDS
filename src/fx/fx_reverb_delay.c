@@ -340,11 +340,12 @@ bool g_bcastdly_sustain_held = false;
 // calloc'd once on first use, same convention FX_TYPE_TAPEDELAY2's own dL/dR arrays already use
 // for a (much smaller) fixed-size delay line.
 // HDS_BCASTDLY_MAX_SEC is in fx_chain.h (the GUI's delay-time knob range reads it too).
-#define HDS_BCASTDLY_MAX_SAMPLES (SAMPLE_RATE * HDS_BCASTDLY_MAX_SEC + 8) // +8 guard past the nominal max for the interpolated read never quite reaching the write cursor
+// Buffer length for the slot's rate: (rate * HDS_BCASTDLY_MAX_SEC + 8), +8 guard past the nominal max for the interpolated read never quite reaching the write cursor
 
 typedef struct {
-    float buf_l[HDS_BCASTDLY_MAX_SAMPLES];
-    float buf_r[HDS_BCASTDLY_MAX_SAMPLES];
+    float *buf_l, *buf_r; // max_samples each, in buf[] below (one allocation, so free() frees all)
+    int max_samples;      // rate * HDS_BCASTDLY_MAX_SEC + 8
+    float fx_sr;          // the slot's sample rate, from fx_broadcastdelay_create()
     int write_pos;
     // The REAL, currently-buffered delay, in samples -- distinct from nominal_delay_samples (the
     // Delay knob's own target, recomputed fresh from param[0] every call): this is what actually
@@ -368,27 +369,38 @@ typedef struct {
     float dump_avail_sec; // = current_delay_samples / SAMPLE_RATE, read back by process_fx_chain() for the dump-availability meter, same convention as last_gr_db
     float tone_phase; // "On-Air Override" 1kHz tone (param[5]) -- see run_fx_broadcastdelay()'s own comment
     bool tone_active_prev; // edge-detect so each fresh press restarts the tone at a clean zero-crossing instead of an arbitrary leftover phase
+    float buf[]; // 2 * max_samples
 } FxBroadcastDelayState;
+
+// Allocates and initializes this effect's state (the full 60 s buffer for the slot's rate). Main
+// thread only (slot setup/type change).
+void *fx_broadcastdelay_create(const FXSlotParams *params, float fx_sr) {
+    const int max_samples = (int)fx_sr * HDS_BCASTDLY_MAX_SEC + 8;
+    FxBroadcastDelayState *st = calloc(1, sizeof(FxBroadcastDelayState) + 2 * (size_t)max_samples * sizeof(float));
+    if (!st) return NULL;
+    st->max_samples = max_samples;
+    st->fx_sr = fx_sr;
+    st->buf_l = st->buf;
+    st->buf_r = st->buf + max_samples;
+    st->last_dump7 = params->param[1];
+    st->last_dump15 = params->param[2];
+    st->last_dump30 = params->param[3];
+    return st;
+}
 
 void run_fx_broadcastdelay(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxBroadcastDelayState *st = (FxBroadcastDelayState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxBroadcastDelayState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-        st->last_dump7 = params->param[1];
-        st->last_dump15 = params->param[2];
-        st->last_dump30 = params->param[3];
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
+    const float fx_sr = st->fx_sr;
 
-    double nominal_delay_samples = (double)fmaxf(0.0f, fminf(1.0f, params->param[0])) * (double)(HDS_BCASTDLY_MAX_SEC * SAMPLE_RATE);
+    double nominal_delay_samples = (double)fmaxf(0.0f, fminf(1.0f, params->param[0])) * (double)((double)HDS_BCASTDLY_MAX_SEC * fx_sr);
 
     // Dump buttons: an edge (any change, not just an increase, so this is robust even if a wire
     // value ever wraps) instantly removes that many seconds of buffered delay, clamped so a dump
     // can never go negative -- pressing 30s Dump with only 10s actually buffered just empties it.
-    if (params->param[1] != st->last_dump7)  { st->current_delay_samples = fmax(0.0, st->current_delay_samples - 7.0  * (double)SAMPLE_RATE); st->last_dump7  = params->param[1]; st->restocking = true; }
-    if (params->param[2] != st->last_dump15) { st->current_delay_samples = fmax(0.0, st->current_delay_samples - 15.0 * (double)SAMPLE_RATE); st->last_dump15 = params->param[2]; st->restocking = true; }
-    if (params->param[3] != st->last_dump30) { st->current_delay_samples = fmax(0.0, st->current_delay_samples - 30.0 * (double)SAMPLE_RATE); st->last_dump30 = params->param[3]; st->restocking = true; }
+    if (params->param[1] != st->last_dump7)  { st->current_delay_samples = fmax(0.0, st->current_delay_samples - 7.0  * (double)fx_sr); st->last_dump7  = params->param[1]; st->restocking = true; }
+    if (params->param[2] != st->last_dump15) { st->current_delay_samples = fmax(0.0, st->current_delay_samples - 15.0 * (double)fx_sr); st->last_dump15 = params->param[2]; st->restocking = true; }
+    if (params->param[3] != st->last_dump30) { st->current_delay_samples = fmax(0.0, st->current_delay_samples - 30.0 * (double)fx_sr); st->last_dump30 = params->param[3]; st->restocking = true; }
 
     // Auto-restock (mandatory -- see fx_types.h's own comment for the full derivation): while
     // recovering from a dump, current_delay_samples grows back toward nominal at Restock Speed's
@@ -414,8 +426,8 @@ void run_fx_broadcastdelay(FXSlotEngine *engine, const FXSlotParams *params, flo
         st->restocking = false; // caught all the way up
     }
     if (st->current_delay_samples < 0.0) st->current_delay_samples = 0.0;
-    if (st->current_delay_samples > (double)(HDS_BCASTDLY_MAX_SAMPLES - 4)) st->current_delay_samples = (double)(HDS_BCASTDLY_MAX_SAMPLES - 4);
-    st->dump_avail_sec = (float)(st->current_delay_samples / (double)SAMPLE_RATE);
+    if (st->current_delay_samples > (double)(st->max_samples - 4)) st->current_delay_samples = (double)(st->max_samples - 4);
+    st->dump_avail_sec = (float)(st->current_delay_samples / (double)fx_sr);
 
     st->buf_l[st->write_pos] = *l;
     st->buf_r[st->write_pos] = *r;
@@ -428,10 +440,10 @@ void run_fx_broadcastdelay(FXSlotEngine *engine, const FXSlotParams *params, flo
     // audio samples, not an accumulator, so float precision there is exactly as good as everywhere
     // else audio math in this file already uses it.
     double read_pos_f = (double)st->write_pos - st->current_delay_samples;
-    while (read_pos_f < 0.0) read_pos_f += (double)HDS_BCASTDLY_MAX_SAMPLES;
+    while (read_pos_f < 0.0) read_pos_f += (double)st->max_samples;
     int read_i0 = (int)read_pos_f;
-    if (read_i0 >= HDS_BCASTDLY_MAX_SAMPLES) read_i0 -= HDS_BCASTDLY_MAX_SAMPLES;
-    int read_i1 = read_i0 + 1; if (read_i1 >= HDS_BCASTDLY_MAX_SAMPLES) read_i1 = 0;
+    if (read_i0 >= st->max_samples) read_i0 -= st->max_samples;
+    int read_i1 = read_i0 + 1; if (read_i1 >= st->max_samples) read_i1 = 0;
     float frac = (float)(read_pos_f - floor(read_pos_f));
     *l = st->buf_l[read_i0] * (1.0f - frac) + st->buf_l[read_i1] * frac;
     *r = st->buf_r[read_i0] * (1.0f - frac) + st->buf_r[read_i1] * frac;
@@ -458,13 +470,13 @@ void run_fx_broadcastdelay(FXSlotEngine *engine, const FXSlotParams *params, flo
         float vol = fmaxf(0.0f, fminf(1.0f, params->param[6])); // param[6] Volume -- see fx_types.h's own comment
         *l = sinf(st->tone_phase) * vol;
         *r = *l;
-        st->tone_phase += 2.0f * (float)M_PI * 1000.0f / (float)SAMPLE_RATE;
+        st->tone_phase += 2.0f * (float)M_PI * 1000.0f / fx_sr;
         if (st->tone_phase >= 2.0f * (float)M_PI) st->tone_phase -= 2.0f * (float)M_PI;
     }
     st->tone_active_prev = tone_active;
 
     st->write_pos++;
-    if (st->write_pos >= HDS_BCASTDLY_MAX_SAMPLES) st->write_pos = 0;
+    if (st->write_pos >= st->max_samples) st->write_pos = 0;
 }
 
 // Meter readback for process_fx_chain() (keeps FxBroadcastDelayState private to this file).

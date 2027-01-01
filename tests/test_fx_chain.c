@@ -75,7 +75,7 @@ int main(void) {
     static const float rates[] = { 44100.0f, 96000.0f };
     for (int k = 0; k < 2; k++) {
         for (int type = 1; type <= 25; type++) {
-            if (type == FX_TYPE_NAM || type == FX_TYPE_BROADCAST_DELAY) continue;
+            if (type == FX_TYPE_NAM) continue;
             for (int v = 0; v < 4; v++) {
                 snprintf(name, sizeof name, "fx_chain/%gHz/type%02d/v%d", rates[k], type, v);
                 run_case(name, type, v, 12, 2, 0, rates[k]);
