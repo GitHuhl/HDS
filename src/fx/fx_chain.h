@@ -19,6 +19,12 @@
 // Marks every slot's engine as FX_TYPE_OFF with no state (no frees -- call once at init).
 void reset_fx_engine(FXSlotEngine *engine, int slot_count);
 
+// Allocate / free one slot's effect state for fx type `type` (NULL for Off or an unknown type).
+// Not real-time safe: call from the main thread. A host that runs the bus on an audio thread can
+// build the state here and hand it over, instead of calling sync_fx_engine_types() there.
+void *fx_state_create(int type, const FXSlotParams *params);
+void fx_state_destroy(int type, void *state);
+
 // Control-rate housekeeping: (re)allocates/frees per-slot effect state whenever a slot's type changed.
 void sync_fx_engine_types(const FXSlotParams *fx_params, FXSlotEngine *fx_engine, int slot_count);
 
@@ -35,10 +41,17 @@ void process_fx_chain(const FXSlotParams *fx_params, FXSlotEngine *fx_engine, in
                       float *slot_out_l, float *slot_out_r);
 
 // Decodes a WAV file into newly malloc'd interleaved float PCM (caller frees). NULL on failure.
+// In fx_wav.c. Does file I/O and allocates: never call it on the audio thread.
 float *seq_audio_load_wav_from_disk(const char *path, int *out_frames, int *out_channels, int *out_sample_rate);
 
-// Engine-wide MIDI-derived state the effects read (HardTune's MIDI mode, the broadcast delay's
-// note gate). Written by whichever MIDI dispatcher the host build has.
+// Per-slot MIDI inputs (HardTune): copies *midi into every slot. Call before process_fx_chain().
+void fx_engine_set_midi(FXSlotEngine *engine, int slot_count, const FxMidiInputs *midi);
+// HDS's own hosts: fx_engine_set_midi() from the g_hardtune_* globals below.
+void fx_engine_midi_from_globals(FXSlotEngine *engine, int slot_count);
+
+// HDS hosts' MIDI-derived state, written by whichever MIDI dispatcher the host build has.
+// HardTune reads it only through fx_engine_midi_from_globals(); the broadcast delay still reads
+// g_bcastdly_* directly.
 extern float g_hardtune_held_note;        // last-note-priority held note, -1 when none
 extern float g_hardtune_bend_semitones;
 extern float g_hardtune_modwheel;         // 0..1

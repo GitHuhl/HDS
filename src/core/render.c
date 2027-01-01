@@ -2001,6 +2001,7 @@ float render_audio_block(HdsSampleEngine *se, HdsEngineState *engine, SynthVoice
         // skip the call (and its FX_SLOT_COUNT-iteration scan) entirely rather than pay for that
         // guarantee 128 times a block for nothing, on every ext-in pair nobody has assigned an
         // effect to.
+        fx_engine_midi_from_globals(fx_engine, FX_SLOT_COUNT); // HardTune's per-slot MIDI inputs
         for (int src = 0; src < SOURCE_COUNT; src++) {
             if (!source_has_fx_slots[src]) continue;
             process_fx_chain(knobs->fx, fx_engine, FX_SLOT_COUNT, /* always Parallel, matches HDS FX */ 1, src, sc_snapshot_l, sc_snapshot_r, SOURCE_COUNT, &bus_l[src], &bus_r[src], gr_db_raw, dump_avail_out, engine->fx_slot_out_l, engine->fx_slot_out_r);

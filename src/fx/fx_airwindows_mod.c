@@ -43,19 +43,23 @@ typedef struct {
     uint32_t fpdL, fpdR;
 } FxEnsembleState;
 
-void run_fx_ensemble(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
-    FxEnsembleState *st = (FxEnsembleState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxEnsembleState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_ensemble_create(const FXSlotParams *params) {
+    (void)params;
+    FxEnsembleState *st = calloc(1, sizeof(FxEnsembleState));
+    if (!st) return NULL;
         st->oneA = st->oneB = st->oneC = st->oneD = st->oneE = st->oneF = 1;
         st->oneG = st->oneH = st->oneI = st->oneJ = st->oneK = st->oneL = 1;
         int cycle_end = SAMPLE_RATE / 44100; if (cycle_end < 1) cycle_end = 1; if (cycle_end > 4) cycle_end = 4;
         st->cycle_end = cycle_end;
         st->fpdL = (uint32_t)rand(); while (st->fpdL < 16386) st->fpdL = (uint32_t)rand();
         st->fpdR = (uint32_t)rand(); while (st->fpdR < 16386) st->fpdR = (uint32_t)rand();
-    }
+    return st;
+}
+
+void run_fx_ensemble(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
+    FxEnsembleState *st = (FxEnsembleState *)engine->state;
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     // param[0] = Depth, param[1] = FX Level -- both 0..1 (see the FX_TYPE_ENSEMBLE comment above).
     float depth = fmaxf(0.0f, fminf(1.0f, params->param[0]));
@@ -189,19 +193,23 @@ typedef struct {
     uint32_t fpdL, fpdR;
 } FxStereoChorusState;
 
-void run_fx_stereochorus(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
-    FxStereoChorusState *st = (FxStereoChorusState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxStereoChorusState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_stereochorus_create(const FXSlotParams *params) {
+    (void)params;
+    FxStereoChorusState *st = calloc(1, sizeof(FxStereoChorusState));
+    if (!st) return NULL;
         st->sweepL = (float)(M_PI / 2.7);
         st->sweepR = (float)M_PI;
         int cycle_end = SAMPLE_RATE / 44100; if (cycle_end < 1) cycle_end = 1; if (cycle_end > 4) cycle_end = 4;
         st->cycle_end = cycle_end;
         st->fpdL = (uint32_t)rand(); while (st->fpdL < 16386) st->fpdL = (uint32_t)rand();
         st->fpdR = (uint32_t)rand(); while (st->fpdR < 16386) st->fpdR = (uint32_t)rand();
-    }
+    return st;
+}
+
+void run_fx_stereochorus(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
+    FxStereoChorusState *st = (FxStereoChorusState *)engine->state;
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (st->cycle > st->cycle_end - 1) st->cycle = st->cycle_end - 1;
 
     // param[0] Speed, param[1] Depth -- both 0..1 (see the FX_TYPE_STEREOCHORUS comment above).
@@ -353,12 +361,11 @@ typedef struct {
 // state-allocation time, instead of being checked on every call.
 #define STEREODOUBLER_WIDTH 2300
 
-void run_fx_stereodoubler(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
-    FxStereoDoublerState *st = (FxStereoDoublerState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxStereoDoublerState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_stereodoubler_create(const FXSlotParams *params) {
+    (void)params;
+    FxStereoDoublerState *st = calloc(1, sizeof(FxStereoDoublerState));
+    if (!st) return NULL;
         int w = STEREODOUBLER_WIDTH;
         st->positionL[0] = 0; st->positionL[1] = (float)(w / 3); st->positionL[2] = (float)((w / 3) * 2);
         st->positionL[3] = (float)(w / 5); st->positionL[4] = (float)((w / 5) * 2); st->positionL[5] = (float)((w / 5) * 3);
@@ -370,7 +377,12 @@ void run_fx_stereodoubler(FXSlotEngine *engine, const FXSlotParams *params, floa
         st->cycle_end = cycle_end;
         st->fpdL = (uint32_t)rand(); while (st->fpdL < 16386) st->fpdL = (uint32_t)rand();
         st->fpdR = (uint32_t)rand(); while (st->fpdR < 16386) st->fpdR = (uint32_t)rand();
-    }
+    return st;
+}
+
+void run_fx_stereodoubler(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
+    FxStereoDoublerState *st = (FxStereoDoublerState *)engine->state;
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (st->cycle > st->cycle_end - 1) st->cycle = st->cycle_end - 1;
     int width = STEREODOUBLER_WIDTH;
 
@@ -611,17 +623,21 @@ typedef struct {
     uint32_t fpdL, fpdR;
 } FxTapeDelay2State;
 
-void run_fx_tapedelay2(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
-    FxTapeDelay2State *st = (FxTapeDelay2State *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxTapeDelay2State));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_tapedelay2_create(const FXSlotParams *params) {
+    (void)params;
+    FxTapeDelay2State *st = calloc(1, sizeof(FxTapeDelay2State));
+    if (!st) return NULL;
         int cycle_end = SAMPLE_RATE / 44100; if (cycle_end < 1) cycle_end = 1; if (cycle_end > 4) cycle_end = 4;
         st->cycle_end = cycle_end;
         st->fpdL = (uint32_t)rand(); while (st->fpdL < 16386) st->fpdL = (uint32_t)rand();
         st->fpdR = (uint32_t)rand(); while (st->fpdR < 16386) st->fpdR = (uint32_t)rand();
-    }
+    return st;
+}
+
+void run_fx_tapedelay2(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
+    FxTapeDelay2State *st = (FxTapeDelay2State *)engine->state;
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (st->cycle > st->cycle_end - 1) st->cycle = st->cycle_end - 1;
 
     // param[0..5] A-F, per this effect's own FX_TYPE_TAPEDELAY2 comment above.

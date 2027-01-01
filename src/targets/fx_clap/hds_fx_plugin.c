@@ -814,6 +814,7 @@ static clap_process_status hds_fx_plugin_process(const clap_plugin_t *plugin, co
                 sc_snapshot_r[port] = l; // centered mono
             }
         }
+        fx_engine_midi_from_globals(p->fx_engine, FX_SLOT_COUNT); // HardTune's per-slot MIDI inputs
         for (int port = 0; port < HDS_FX_PORT_COUNT; port++) {
             float l = sc_snapshot_l[port], r = sc_snapshot_r[port];
             process_fx_chain(p->fx, p->fx_engine, FX_SLOT_COUNT, /* always Parallel */ 1, port, sc_snapshot_l, sc_snapshot_r, SOURCE_COUNT, &l, &r, p->gr_db_scratch, p->dump_avail_scratch, p->fx_slot_out_l, p->fx_slot_out_r);

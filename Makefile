@@ -50,7 +50,7 @@ NAM_UNITS := activations container conv1d convnet dsp get_dsp linear lstm nam_fi
 # --- Source units, by subsystem (paths under src/, no extension) ---
 CORE_UNITS  := core/backend core/render core/voices core/midi_dispatch core/arpeggiator core/metronome core/defaults \
                core/fx_upload core/program_files core/json core/tuning core/smf_import core/sfz_parser core/osc_protocol core/sample_engine
-FX_UNITS    := fx/fx_chain $(addprefix fx/,fx_airwindows_mod fx_airwindows_tone fx_nam fx_eq_filter \
+FX_UNITS    := fx/fx_chain $(addprefix fx/,fx_wav fx_airwindows_mod fx_airwindows_tone fx_nam fx_eq_filter \
                fx_compressors fx_limiters fx_pitch fx_reverb_delay)
 FX_GUI_UNITS := gui/hds_fx_gui_draw gui/hds_fx_gui_browser
 # Synth GUI tabs: six are identical in both hosts; four contain standalone-only code and are built

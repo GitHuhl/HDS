@@ -295,14 +295,18 @@ static void fetcomp_process_subsample(FxFetCompState *st, float xL, float xR,
     *outR = fetcomp_transformer(st, stage_r, &st->tx[1], tx_flux_gain);
 }
 
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_fetcomp_create(const FXSlotParams *params) {
+    (void)params;
+    FxFetCompState *st = calloc(1, sizeof(FxFetCompState));
+    if (!st) return NULL;
+        fetcomp_init(st);
+    return st;
+}
+
 void run_fx_fetcomp(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxFetCompState *st = (FxFetCompState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxFetCompState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-        fetcomp_init(st);
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     const float p0 = fmaxf(0.0f, fminf(1.0f, params->param[0]));
     const float p1 = fmaxf(0.0f, fminf(1.0f, params->param[1]));
@@ -441,13 +445,17 @@ static inline float dbx160_saturate(float x, float drive, float gain_reduction_d
 }
 
 
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_dbx160_create(const FXSlotParams *params) {
+    (void)params;
+    FxDbx160State *st = calloc(1, sizeof(FxDbx160State));
+    if (!st) return NULL;
+    return st;
+}
+
 void run_fx_dbx160(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxDbx160State *st = (FxDbx160State *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxDbx160State));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (!st->initialized) { dbx160_init(st); st->initialized = true; }
 
     const float p0 = fmaxf(0.0f, fminf(1.0f, params->param[0]));
@@ -992,14 +1000,18 @@ static void fk67_init(FxFairKid67State *st) {
     }
 }
 
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_fairkid67_create(const FXSlotParams *params) {
+    (void)params;
+    FxFairKid67State *st = calloc(1, sizeof(FxFairKid67State));
+    if (!st) return NULL;
+        fk67_init(st);
+    return st;
+}
+
 void run_fx_fairkid67(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r, float sc_l, float sc_r) {
     FxFairKid67State *st = (FxFairKid67State *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxFairKid67State));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-        fk67_init(st);
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
 
     const float p0 = fmaxf(0.0f, fminf(1.0f, params->param[0]));
     const float p1 = fmaxf(0.0f, fminf(1.0f, params->param[1]));
@@ -1108,13 +1120,17 @@ typedef struct {
     float last_gr_db;
 } FxOptoCompState;
 
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_optocomp_create(const FXSlotParams *params) {
+    (void)params;
+    FxOptoCompState *st = calloc(1, sizeof(FxOptoCompState));
+    if (!st) return NULL;
+    return st;
+}
+
 void run_fx_optocomp(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxOptoCompState *st = (FxOptoCompState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxOptoCompState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (!st->initialized) { st->gain_smoothed = 1.0f; st->initialized = true; }
 
     const float threshold_db = -60.0f + fmaxf(0.0f, fminf(1.0f, params->param[0])) * 60.0f; // -60..0dB

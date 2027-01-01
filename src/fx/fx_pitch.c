@@ -38,27 +38,6 @@
 // FX_HARDTUNE_MAX_LAG/MIN_LAG bound the compile-time scratch arrays (sized for this engine's own
 // absolute widest search range, 70-1100Hz); the actual per-call search range narrows to whichever
 // Voice Range preset is selected.
-// -1 = no note currently held (MIDI Target Source mode then falls back to no correction, same as an
-// unvoiced input); else the current monophonic MIDI note number. Set by handle_note_on/
-// handle_note_off (via g_hardtune_note_stack, declared later where MonoNoteStack is defined --
-// these two plain floats live here instead, before run_fx_hardtune's own definition, since that
-// function needs them and is defined well before MonoNoteStack is).
-float g_hardtune_held_note = -1.0f;
-// Live pitch bend, in SEMITONES (already scaled by Program 0's own pb_range_up/pb_range_down, the
-// same convention render_audio_block's own per-Program pitch bend already uses -- see
-// dispatch_midi_event's own HDS_MIDI_PITCH_BEND branch). Applied by FX_TYPE_HARDTUNE as a final
-// multiplicative adjustment layered on top of its ALREADY-corrected pitch, unconditionally
-// (regardless of Target Source) -- see that effect's own comment for why it's never fed back into
-// detection or quantization.
-float g_hardtune_bend_semitones = 0.0f;
-// Mod Wheel (CC1) and channel aftertouch, mirrored from MidiLiveState purely so FX_TYPE_HARDTUNE's
-// own Vibrato Depth can be scaled by a live controller (same "gate an LFO depth with the mod
-// wheel" idea as PackLfoParams.mod_source_cc, but this global effect has no MidiLiveState of its
-// own to read -- same reason g_hardtune_bend_semitones/g_hardtune_held_note are globals instead).
-// Updated by dispatch_midi_event's HDS_MIDI_CC/HDS_MIDI_CHANNEL_PRESSURE branches, right alongside
-// their canonical MidiLiveState update.
-float g_hardtune_modwheel = 0.0f;
-float g_hardtune_channel_pressure = 0.0f;
 
 #define FX_HARDTUNE_ABS_MIN_HZ 70.0f
 #define FX_HARDTUNE_ABS_MAX_HZ 1100.0f
@@ -213,13 +192,17 @@ static float hardtune_read_interp(const float *chan_buf, uint32_t write_pos, flo
     return s0 + (s1 - s0) * frac;
 }
 
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_hardtune_create(const FXSlotParams *params) {
+    (void)params;
+    FxHardTuneState *st = calloc(1, sizeof(FxHardTuneState));
+    if (!st) return NULL;
+    return st;
+}
+
 void run_fx_hardtune(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxHardTuneState *st = (FxHardTuneState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxHardTuneState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (!st->initialized) {
         st->tracked_f0 = 200.0f; // arbitrary reasonable starting guess, overwritten by the first real detection
         st->grain_period = (float)SAMPLE_RATE / st->tracked_f0;
@@ -290,13 +273,13 @@ void run_fx_hardtune(FXSlotEngine *engine, const FXSlotParams *params, float *l,
         float raw_target_ratio = 1.0f;
         if (st->voiced) {
             if (midi_target) {
-                // g_hardtune_held_note (see its own comment) is this engine-wide monophonic
+                // engine->midi.held_note (see its own comment) is this engine-wide monophonic
                 // last-note-priority tracker, updated by handle_note_on/handle_note_off regardless
                 // of which Program a note targets -- if nothing is currently held, fall back to no
                 // correction, same posture as an unvoiced input.
-                if (g_hardtune_held_note >= 0.0f) {
+                if (engine->midi.held_note >= 0.0f) {
                     float midi = 69.0f + 12.0f * log2f(st->tracked_f0 / 440.0f);
-                    raw_target_ratio = exp2f((g_hardtune_held_note - midi) / 12.0f);
+                    raw_target_ratio = exp2f((engine->midi.held_note - midi) / 12.0f);
                 }
             } else {
                 float midi = 69.0f + 12.0f * log2f(st->tracked_f0 / 440.0f);
@@ -323,18 +306,18 @@ void run_fx_hardtune(FXSlotEngine *engine, const FXSlotParams *params, float *l,
     // ratio, computed after Retune Speed's own smoothing and never fed back into detection/
     // quantization above, so it can never fight the correction either.
     float vibrato_cc_scale = 1.0f;
-    if (vibrato_mod_choice == 1) vibrato_cc_scale = g_hardtune_modwheel;
-    else if (vibrato_mod_choice == 2) vibrato_cc_scale = g_hardtune_channel_pressure;
+    if (vibrato_mod_choice == 1) vibrato_cc_scale = engine->midi.modwheel;
+    else if (vibrato_mod_choice == 2) vibrato_cc_scale = engine->midi.channel_pressure;
     const float vibrato_semitones = sinf(2.0f * (float)M_PI * st->vibrato_phase) * vibrato_depth_semitones * vibrato_cc_scale;
     st->vibrato_phase += vibrato_rate_hz / (float)SAMPLE_RATE;
     if (st->vibrato_phase >= 1.0f) st->vibrato_phase -= 1.0f;
 
-    // Live pitch bend (see g_hardtune_bend_semitones's own comment): a final multiplicative
+    // Live pitch bend (see engine->midi.bend_semitones's own comment): a final multiplicative
     // adjustment layered on TOP of the already-corrected ratio, unconditionally -- regardless of
     // Target Source, and never fed back into detection/quantization above, so it can never fight
     // the correction. Not smoothed here beyond whatever smoothing the MIDI pitch-bend wheel's own
     // physical motion already has -- a real-time performance control, not a quantized target.
-    const float output_ratio = st->target_ratio * exp2f((g_hardtune_bend_semitones + vibrato_semitones) / 12.0f);
+    const float output_ratio = st->target_ratio * exp2f((engine->midi.bend_semitones + vibrato_semitones) / 12.0f);
 
     // smoothed_grain_period chases grain_period at the SAMPLE rate, not the hop rate grain_period
     // itself updates at (once per FX_HARDTUNE_YIN_HOP samples, in the analysis block above). This
@@ -430,13 +413,17 @@ typedef struct {
     float engage_gain; // 0.0 (no synthesis) .. 1.0 (full synthesis level)
 } FxDbx120xState;
 
+// Allocates and initializes this effect's state. Main thread only (slot setup/type change).
+void *fx_dbx120x_create(const FXSlotParams *params) {
+    (void)params;
+    FxDbx120xState *st = calloc(1, sizeof(FxDbx120xState));
+    if (!st) return NULL;
+    return st;
+}
+
 void run_fx_dbx120x(FXSlotEngine *engine, const FXSlotParams *params, float *l, float *r) {
     FxDbx120xState *st = (FxDbx120xState *)engine->state;
-    if (!st) {
-        st = calloc(1, sizeof(FxDbx120xState));
-        engine->state = st;
-        if (!st) return; // allocation failure -- leave this sample untouched this call
-    }
+    if (!st) return; // no state: see fx_state_create() in fx_chain.c
     if (!st->initialized) {
         st->tracked_hz = 80.0f; // arbitrary reasonable bass-fundamental starting guess, overwritten by the first real detection
         st->smoothed_hz = st->tracked_hz;
