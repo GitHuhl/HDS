@@ -90,6 +90,7 @@ void *fx_peakmax_create(const FXSlotParams *params, float fx_sr);
 void *fx_hardtune_create(const FXSlotParams *params, float fx_sr);
 void *fx_dbx120x_create(const FXSlotParams *params, float fx_sr);
 void *fx_fdnverb_create(const FXSlotParams *params, float fx_sr);
+void *fx_broadcastdelay_create(const FXSlotParams *params, float fx_sr);
 float fx_gate_gr_db(const void *state);
 float fx_limiter_gr_db(const void *state);
 float fx_fetcomp_gr_db(const void *state);
