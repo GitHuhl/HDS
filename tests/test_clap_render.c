@@ -49,16 +49,19 @@ static void add_note(EventList *l, uint32_t t, uint16_t type, int key, double ve
     e->note_id = -1; e->key = (int16_t)key; e->velocity = vel;
 }
 
-static void test_synth(const char *path) {
+static void test_synth(const char *path, double rate) {
     TestPlugin tp; if (test_plugin_load(&tp, path)) { g_test_failures++; return; }
     const clap_plugin_t *p = tp.plugin; Ports pt; ports_setup(p, &pt);
-    p->activate(p, 48000, BS, BS); p->start_processing(p);
+    if (!p->activate(p, rate, BS, BS)) { test_check(false, "clap_render/hds/activate", "refused %.0f Hz", rate); test_plugin_unload(&tp); return; }
+    p->start_processing(p);
+    const double k = rate / 48000.0; // the schedule below is in 48 kHz samples
     struct { uint32_t t; uint16_t type; int key; double vel; } sched[] = {
         { 1000, CLAP_EVENT_NOTE_ON, 60, 0.8 }, { 20000, CLAP_EVENT_NOTE_OFF, 60, 0 },
         { 30000, CLAP_EVENT_NOTE_ON, 48, 1.0 }, { 30100, CLAP_EVENT_NOTE_ON, 55, 0.6 }, { 30200, CLAP_EVENT_NOTE_ON, 64, 0.4 },
         { 70000, CLAP_EVENT_NOTE_OFF, 48, 0 }, { 70000, CLAP_EVENT_NOTE_OFF, 55, 0 }, { 90000, CLAP_EVENT_NOTE_OFF, 64, 0 },
         { 100000, CLAP_EVENT_NOTE_ON, 72, 0.9 }, { 120000, CLAP_EVENT_NOTE_OFF, 72, 0 } };
-    const uint32_t total = 48000 * 7 / 2, tail_start = total - 48000 / 4; // last note-off is at 2.5 s
+    for (size_t i = 0; i < sizeof sched / sizeof sched[0]; i++) sched[i].t = (uint32_t)(sched[i].t * k);
+    const uint32_t total = (uint32_t)(rate * 7 / 2), tail_start = total - (uint32_t)(rate / 4); // last note-off is at 2.5 s
     TestHash h; test_hash_init(&h); int bad = 0; float peak = 0, tail_peak = 0;
     for (uint32_t pos = 0; pos < total; pos += BS) {
         EventList ev = { .n = 0 };
@@ -78,10 +81,10 @@ static void test_synth(const char *path) {
         }
     }
     p->stop_processing(p); p->deactivate(p);
-    test_check(bad == 0, "clap_render/hds/finite", "%d non-finite samples", bad);
-    test_check(peak > 0.05f && peak < 4.0f, "clap_render/hds/level", "peak %g outside 0.05..4", peak);
-    test_check(tail_peak < 1e-6f, "clap_render/hds/release", "still sounding 750 ms after the last note-off (peak %g)", tail_peak);
-    test_hash_print(&h, "clap_render/hds/notes");
+    test_check(bad == 0, rate == 48000 ? "clap_render/hds/finite" : rate < 48000 ? "clap_render/hds/44100/finite" : "clap_render/hds/96000/finite", "%d non-finite samples", bad);
+    test_check(peak > 0.05f && peak < 4.0f, rate == 48000 ? "clap_render/hds/level" : rate < 48000 ? "clap_render/hds/44100/level" : "clap_render/hds/96000/level", "peak %g outside 0.05..4", peak);
+    test_check(tail_peak < 1e-6f, rate == 48000 ? "clap_render/hds/release" : rate < 48000 ? "clap_render/hds/44100/release" : "clap_render/hds/96000/release", "still sounding 750 ms after the last note-off (peak %g)", tail_peak);
+    if (rate == 48000) test_hash_print(&h, "clap_render/hds/notes");
     test_plugin_unload(&tp);
 }
 
@@ -109,7 +112,9 @@ static void test_fx_passthrough(const char *path) {
 
 int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: %s hds.clap hds_fx.clap\n", argv[0]); return 2; }
-    test_synth(argv[1]);
+    test_synth(argv[1], 48000);
+    test_synth(argv[1], 44100); // the engine follows the host's rate
+    test_synth(argv[1], 96000);
     test_fx_passthrough(argv[2]);
     return test_exit_code();
 }

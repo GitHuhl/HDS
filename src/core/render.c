@@ -870,6 +870,8 @@ float render_audio_block(HdsSampleEngine *se, HdsEngineState *engine, SynthVoice
     // process_fx_chain) for the same "one synth engine instance" reason as above.
     FXSlotEngine *fx_engine = engine->fx_engine;
     if (!engine->fx_engine_initialized) { reset_fx_engine(fx_engine, FX_SLOT_COUNT); engine->fx_engine_initialized = true; }
+    // Follow an engine rate change (rare: set before audio starts in every host); rebuilds the slots.
+    if (fx_engine[0].sample_rate != (float)SAMPLE_RATE) fx_engine_set_sample_rate(fx_engine, FX_SLOT_COUNT, (float)SAMPLE_RATE);
 
     // Always-on master safety limiter gain, one per output pair (evaluated after every source
     // routed to that pair has been summed in -- see its use below). Persists across calls for the

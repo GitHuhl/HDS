@@ -147,9 +147,9 @@ A few notable addresses:
 - `/hds/subscribe` — register for periodic `/hds/status/*` pushes.
 - `/hds/zone/*` — the Sample Bank (SFZ/WAVE_SAMPLE zone upsert/remove/load).
   Loaded WAVs are correctly speed/pitch-compensated for their own actual
-  sample rate against this engine's fixed 48kHz internal rate (a 44.1kHz
+  sample rate against the engine's own rate (a 44.1kHz
   file, or any other rate, plays at its real recorded speed/pitch, not
-  whatever a naive frame-for-frame read at 48kHz would produce). Switching
+  whatever a naive frame-for-frame read at the engine's rate would produce). Switching
   an oscillator's own Shape away from Multisample fully unloads whatever
   zones it still owned (freeing their RAM pre-roll cache, not just leaving
   them dormant) and — the same root cause fixed from the other direction —
@@ -207,6 +207,7 @@ port.
 | `--program <path.hdsprog>` | none | Loads a full Program at startup. |
 | `--master-volume <0.0-1.0>` | none | Sets master volume once at startup. |
 | `--gui` | off | Opens the native Cairo GUI as this process's own top-level window. |
+| `--sample-rate <Hz>` | `48000` | The engine's sample rate, 8000 to 192000. The synth, the FX and the recordings all run at it; the audio device is opened at it. |
 | `--no-midi` | off | Runs without the ALSA MIDI sequencer (control is OSC-only). Without it, a sequencer that can't be opened only prints a warning, and the engine runs OSC-only. With `--output-device null --input-device null` this runs with no audio or MIDI hardware at all, which is how `make test` drives it. |
 
 Arrow keys work as live controls whenever stdin is a real terminal:
